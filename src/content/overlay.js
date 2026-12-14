@@ -133,6 +133,13 @@
     return chrome.runtime.getURL(img);
   }
 
+  function maskWordInSentence(sentence, word) {
+    const escaped = String(word || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!escaped) return sentence;
+    const re = new RegExp(`\\b${escaped}\\w*\\b`, 'gi');
+    return re.test(sentence) ? sentence.replace(re, '_______') : `${sentence} (Điền: _______)`;
+  }
+
   function renderOverlay(word, settings) {
     removeOverlay();
 
@@ -142,6 +149,8 @@
     const example = word.examples?.[0];
     const imgSrc = resolveImageUrl(word.image);
     const hasImage = Boolean(imgSrc);
+    const hideInitially = settings.activeRecallMode !== false;
+    const showQuizInitially = settings.quizOnReview !== false && (word.srs?.box || 0) >= 1;
 
     const host = document.createElement('div');
     host.id = HOST_ID;
@@ -224,19 +233,21 @@
           border-radius: 999px;
         }
         .close-btn {
-          width: 26px;
-          height: 26px;
+          width: 28px;
+          height: 28px;
           border-radius: 50%;
-          border: none;
-          background: rgba(15, 23, 42, 0.65);
+          border: 1.5px solid rgba(255, 255, 255, 0.8);
+          background: rgba(15, 23, 42, 0.82);
           color: #fff;
           cursor: pointer;
-          font-weight: 700;
-          font-size: 13px;
+          font-weight: 800;
+          font-size: 14px;
           display: grid;
           place-items: center;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+          z-index: 10;
         }
-        .close-btn:hover { background: rgba(15, 23, 42, 0.9); }
+        .close-btn:hover { background: #dc2626; border-color: #fff; }
         .body {
           padding: 14px;
           display: flex;
@@ -329,6 +340,44 @@
         .btn-again { background: #fee2e2; color: #dc2626; }
         .btn-good { background: #4f46e5; color: #fff; }
         .btn-master { background: #dcfce7; color: #16a34a; }
+        .recall-content { display: flex; flex-direction: column; gap: 9px; }
+        .recall-hidden { display: none; }
+        .reveal-btn {
+          width: 100%;
+          border: 1.5px dashed #4f46e5;
+          background: #eef2ff;
+          color: #4f46e5;
+          border-radius: 10px;
+          padding: 11px;
+          font-size: 13px;
+          font-weight: 700;
+          cursor: pointer;
+          text-align: center;
+        }
+        .reveal-btn:hover { background: #e0e7ff; }
+        .quiz-box {
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+          border-radius: 10px;
+          padding: 9px;
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+        .quiz-prompt { font-size: 12px; font-weight: 600; color: #0f172a; }
+        .quiz-input-row { display: flex; gap: 5px; }
+        .quiz-input {
+          flex: 1;
+          padding: 6px 9px;
+          border: 1px solid #cbd5e1;
+          border-radius: 7px;
+          font-size: 13px;
+          color: #0f172a;
+          background: #fff;
+        }
+        .quiz-feedback { font-size: 12px; font-weight: 600; }
+        .quiz-feedback.ok { color: #16a34a; }
+        .quiz-feedback.err { color: #dc2626; }
       </style>
       ${isCenter ? '<div class="backdrop" id="backdrop"></div>' : ''}
       <div class="card" role="dialog" aria-label="Nhắc học từ vựng 5W">
@@ -352,29 +401,50 @@
               </div>
             </div>
             <div class="audio-btns">
+              <button class="audio-btn" id="toggleQuizBtn" title="Luyện gõ từ">✍️</button>
               <button class="audio-btn" id="speakUsBtn">🔊 US</button>
               <button class="audio-btn" id="speakUkBtn">🇬🇧 UK</button>
             </div>
           </div>
 
-          <div class="meaning">${escapeHtml(word.meaning)}</div>
-
-          <div class="fivew">
-            ${word.fiveW?.what ? `<div class="fivew-item"><b>What:</b> ${escapeHtml(word.fiveW.what)}</div>` : ''}
-            ${word.fiveW?.when ? `<div class="fivew-item"><b>When:</b> ${escapeHtml(word.fiveW.when)}</div>` : ''}
-            ${word.fiveW?.where ? `<div class="fivew-item"><b>Where:</b> ${escapeHtml(word.fiveW.where)}</div>` : ''}
-            ${word.fiveW?.how ? `<div class="fivew-item"><b>How:</b> ${escapeHtml(word.fiveW.how)}</div>` : ''}
+          <div id="quizBox" class="quiz-box ${showQuizInitially ? '' : 'recall-hidden'}">
+            <div class="quiz-prompt">
+              ✍️ Gõ lại từ tiếng Anh: ${example?.en ? escapeHtml(maskWordInSentence(example.en, word.word)) : escapeHtml(word.meaning)}
+            </div>
+            <div class="quiz-input-row">
+              <input id="quizInput" class="quiz-input" type="text" placeholder="Nhập từ tiếng Anh..." autocomplete="off" />
+              <button id="quizCheckBtn" class="audio-btn" style="background:#4f46e5;color:#fff;border-color:#4f46e5;">Kiểm tra</button>
+              <button id="quizHintBtn" class="audio-btn" title="Gợi ý">💡</button>
+            </div>
+            <div id="quizFeedback" class="quiz-feedback"></div>
           </div>
 
-          ${example ? `
-            <div class="example">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
-                <div class="example-en">💬 ${escapeHtml(example.en)}</div>
-                <button class="audio-btn" id="translateExBtn" title="Dịch câu ví dụ">🌐 Dịch</button>
-              </div>
-              <div class="example-vi" id="exampleViText">${escapeHtml(example.vi || '⏳ Đang dịch...')}</div>
-            </div>
+          ${hideInitially ? `
+            <button id="revealCardBtn" class="reveal-btn">
+              👁️ Nhẩm nghĩa trước, rồi bấm để lật xem nghĩa &amp; 5W
+            </button>
           ` : ''}
+
+          <div id="recallContent" class="recall-content ${hideInitially ? 'recall-hidden' : ''}">
+            <div class="meaning">${escapeHtml(word.meaning)}</div>
+
+            <div class="fivew">
+              ${word.fiveW?.what ? `<div class="fivew-item"><b>What:</b> ${escapeHtml(word.fiveW.what)}</div>` : ''}
+              ${word.fiveW?.when ? `<div class="fivew-item"><b>When:</b> ${escapeHtml(word.fiveW.when)}</div>` : ''}
+              ${word.fiveW?.where ? `<div class="fivew-item"><b>Where:</b> ${escapeHtml(word.fiveW.where)}</div>` : ''}
+              ${word.fiveW?.how ? `<div class="fivew-item"><b>How:</b> ${escapeHtml(word.fiveW.how)}</div>` : ''}
+            </div>
+
+            ${example ? `
+              <div class="example">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                  <div class="example-en">💬 ${escapeHtml(example.en)}</div>
+                  <button class="audio-btn" id="translateExBtn" title="Dịch câu ví dụ">🌐 Dịch</button>
+                </div>
+                <div class="example-vi" id="exampleViText">${escapeHtml(example.vi || '⏳ Đang dịch...')}</div>
+              </div>
+            ` : ''}
+          </div>
 
           <div class="actions">
             <button class="btn btn-again" id="againBtn">🔄 Quên (10p)</button>
@@ -400,6 +470,61 @@
     shadow.getElementById('closeBtn').addEventListener('click', removeOverlay);
     const backdrop = shadow.getElementById('backdrop');
     if (backdrop) backdrop.addEventListener('click', removeOverlay);
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        removeOverlay();
+        document.removeEventListener('keydown', onEsc);
+      }
+    };
+    document.addEventListener('keydown', onEsc);
+
+    const revealBtn = shadow.getElementById('revealCardBtn');
+    const recallContent = shadow.getElementById('recallContent');
+    const revealAll = () => {
+      if (revealBtn) revealBtn.style.display = 'none';
+      if (recallContent) recallContent.classList.remove('recall-hidden');
+    };
+    if (revealBtn) {
+      revealBtn.addEventListener('click', revealAll);
+    }
+
+    const quizBox = shadow.getElementById('quizBox');
+    const quizInput = shadow.getElementById('quizInput');
+    const quizFeedback = shadow.getElementById('quizFeedback');
+    shadow.getElementById('toggleQuizBtn').addEventListener('click', () => {
+      quizBox.classList.toggle('recall-hidden');
+      if (!quizBox.classList.contains('recall-hidden')) quizInput.focus();
+    });
+
+    const checkQuiz = () => {
+      const val = quizInput.value.trim().toLowerCase();
+      const target = word.word.trim().toLowerCase();
+      if (!val) return;
+      if (val === target || val.startsWith(target)) {
+        quizFeedback.className = 'quiz-feedback ok';
+        quizFeedback.textContent = `✅ Chính xác! "${word.word}"`;
+        revealAll();
+        playPronunciation(word.word, settings.ttsAccent || 'en-US', settings.ttsRate);
+      } else {
+        quizFeedback.className = 'quiz-feedback err';
+        quizFeedback.textContent = '❌ Chưa khớp, thử lại hoặc bấm 💡 gợi ý.';
+      }
+    };
+
+    shadow.getElementById('quizCheckBtn').addEventListener('click', checkQuiz);
+    quizInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        checkQuiz();
+      }
+    });
+    shadow.getElementById('quizHintBtn').addEventListener('click', () => {
+      const w = word.word.trim();
+      const masked = w[0] + ' ' + '_ '.repeat(Math.max(1, w.length - 2)) + (w.length > 1 ? w[w.length - 1] : '');
+      quizFeedback.className = 'quiz-feedback';
+      quizFeedback.textContent = `💡 Gợi ý (${w.length} chữ): ${masked}`;
+    });
 
     shadow.getElementById('speakUsBtn').addEventListener('click', () => {
       playPronunciation(word.word, 'en-US', settings.ttsRate);

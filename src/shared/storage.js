@@ -17,6 +17,8 @@ export const DEFAULT_SETTINGS = {
   // Spaced Repetition (Repit) intervals in days
   repitPreset: 'standard', // 'intensive' | 'standard' | 'relaxed' | 'custom'
   repitIntervalsDays: [1, 3, 7, 14, 30],
+  activeRecallMode: true,  // hide meaning/5W initially until user clicks reveal
+  quizOnReview: true,      // show fill-in-the-blank typing quiz for words at box >= 1
 
   // Audio settings
   ttsProvider: 'google', // 'google' | 'chrome'
@@ -47,7 +49,7 @@ const STORAGE_KEYS = {
   DATA_VERSION: 'vocab_data_version'
 };
 
-const CURRENT_DATA_VERSION = 7;
+const CURRENT_DATA_VERSION = 10;
 
 export function buildAutoImageUrl(word, pos = 'noun') {
   const clean = String(word || '').trim();
@@ -104,12 +106,17 @@ export async function ensureInitialized() {
       existingWords.add(key);
       const match = starterByWord.get(key);
       if (match) {
-        let updated = w;
+        let updated = {
+          ...w,
+          meaning: match.meaning || w.meaning,
+          partOfSpeech: match.partOfSpeech || w.partOfSpeech,
+          fiveW: match.fiveW || w.fiveW
+        };
         if ((!w.image || w.image.startsWith('assets/cards/')) && match.image) {
           updated = { ...updated, image: match.image };
         }
         const curVi = w.examples?.[0]?.vi || '';
-        if (curVi.startsWith('Ví dụ ngữ cảnh:') && match.examples?.[0]?.vi) {
+        if ((!curVi || curVi.startsWith('Ví dụ ngữ cảnh:') || curVi.includes('hươu cái')) && match.examples?.[0]?.vi) {
           updated = { ...updated, examples: match.examples };
         }
         return updated;

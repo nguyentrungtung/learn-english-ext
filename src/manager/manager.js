@@ -396,6 +396,8 @@ function populateSettingsForm(s) {
 
   repitPresetEl.value = s.repitPreset || 'standard';
   repitIntervalsEl.value = (s.repitIntervalsDays || [1, 3, 7, 14, 30]).join(', ');
+  document.getElementById('activeRecallMode').checked = s.activeRecallMode !== false;
+  document.getElementById('quizOnReview').checked = s.quizOnReview !== false;
 
   document.getElementById('ttsProvider').value = s.ttsProvider || 'google';
   document.getElementById('ttsAccent').value = s.ttsAccent || 'en-US';
@@ -435,6 +437,8 @@ saveSettingsBtn.addEventListener('click', async () => {
     quietEnd: document.getElementById('quietEnd').value || '07:00',
     repitPreset: repitPresetEl.value,
     repitIntervalsDays: parsedIntervals.length ? parsedIntervals : [1, 3, 7, 14, 30],
+    activeRecallMode: document.getElementById('activeRecallMode').checked,
+    quizOnReview: document.getElementById('quizOnReview').checked,
     ttsProvider: document.getElementById('ttsProvider').value,
     ttsAccent: document.getElementById('ttsAccent').value,
     ttsRate: Number(document.getElementById('ttsRate').value) || 0.95,
