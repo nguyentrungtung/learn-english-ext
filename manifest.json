@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "5W English Repit — Nhắc Học Từ Vựng Hàng Ngày",
+  "version": "1.1.0",
+  "description": "Học từ vựng tiếng Anh thông dụng theo phương pháp 5W + Spaced Repetition (Repit), phát âm Google Translate TTS, tự động bật thẻ từ vựng trên mọi tab trình duyệt & Telegram.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "tts",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://translate.google.com/*",
+    "https://translate.googleapis.com/*",
+    "https://api.telegram.org/*",
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "5W English Repit",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content/overlay.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_page": "src/manager/manager.html"
+}

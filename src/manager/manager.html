@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5W English Repit — Quản lý &amp; Cài đặt</title>
+  <link rel="stylesheet" href="manager.css" />
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="logo">
+        <span>📘</span>
+        <div>
+          <h2>5W English</h2>
+          <small>Repit &amp; Reminder</small>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="vocab">📚 Kho từ vựng</button>
+        <button class="nav-item" data-tab="json">📦 Import / Export JSON</button>
+        <button class="nav-item" data-tab="settings">⚙️ Cài đặt Repit &amp; Nhắc nhở</button>
+      </nav>
+
+      <div class="sidebar-stats" id="sidebarStats"></div>
+    </aside>
+
+    <main class="main">
+      <!-- TAB 1: VOCABULARY MANAGER -->
+      <section id="tab-vocab" class="tab-panel active">
+        <div class="panel-header">
+          <div>
+            <h1>Kho Từ Vựng (Phương pháp 5W)</h1>
+            <p class="subtitle">Thêm, sửa, xoá hoặc đánh dấu "Đã thuộc" các từ bạn đã nắm vững.</p>
+          </div>
+          <button id="addWordBtn" class="btn btn-primary">➕ Thêm từ mới</button>
+        </div>
+
+        <div class="toolbar">
+          <input id="searchInput" type="search" placeholder="Tìm theo từ tiếng Anh, nghĩa tiếng Việt..." />
+          <select id="statusFilter">
+            <option value="all">Tất cả trạng thái</option>
+            <option value="due">Cần ôn ngay</option>
+            <option value="learning">Đang học (Repit)</option>
+            <option value="mastered">Đã thuộc hẳn</option>
+          </select>
+          <select id="topicFilter">
+            <option value="all">Tất cả chủ đề</option>
+          </select>
+        </div>
+
+        <div id="vocabGrid" class="vocab-grid"></div>
+      </section>
+
+      <!-- TAB 2: IMPORT / EXPORT JSON -->
+      <section id="tab-json" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h1>Import / Export Dữ Liệu JSON</h1>
+            <p class="subtitle">Nạp bộ từ vựng 1000–2000 từ hoặc sao lưu tiến độ học của bạn.</p>
+          </div>
+        </div>
+
+        <div class="cards-2">
+          <div class="box">
+            <h3>📥 Import file JSON</h3>
+            <p class="muted">Chọn file <code>.json</code> chứa danh sách từ vựng theo cấu trúc 5W.</p>
+            <div class="form-group">
+              <label>Chế độ nhập:</label>
+              <select id="importMode">
+                <option value="merge">Gộp thêm (giữ từ cũ, thêm từ mới chưa có)</option>
+                <option value="replace">Thay thế toàn bộ kho từ hiện tại</option>
+              </select>
+            </div>
+            <input id="jsonFileInput" type="file" accept=".json,application/json" />
+            <div id="importStatus" class="status-msg"></div>
+          </div>
+
+          <div class="box">
+            <h3>📤 Export &amp; Mẫu JSON</h3>
+            <p class="muted">Tải xuống toàn bộ từ vựng kèm tiến độ Repit hiện tại, hoặc tải file mẫu.</p>
+            <div class="btn-row">
+              <button id="exportJsonBtn" class="btn btn-primary">⬇️ Export toàn bộ JSON</button>
+              <button id="downloadTemplateBtn" class="btn btn-secondary">📄 Tải file JSON mẫu</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="box" style="margin-top: 16px;">
+          <h3>📋 Cấu trúc JSON chuẩn (5W + Repit)</h3>
+          <pre class="code-block">[
+  {
+    "word": "accomplish",
+    "ipa": "/əˈkʌm.plɪʃ/",
+    "partOfSpeech": "verb",
+    "level": "B1",
+    "topic": "Work & Goals",
+    "meaning": "Hoàn thành, đạt được mục tiêu",
+    "emoji": "🏆",
+    "image": "https://example.com/optional-image.jpg",
+    "fiveW": {
+      "what": "Hoàn thành xuất sắc một việc cần nỗ lực.",
+      "why": "Trang trọng hơn 'finish' khi nói về KPI, mục tiêu.",
+      "when": "Khi tổng kết dự án hoặc đặt mục tiêu.",
+      "where": "Email công việc, phỏng vấn, báo cáo.",
+      "how": "accomplish a goal / task / mission"
+    },
+    "examples": [
+      { "en": "We accomplished our goal.", "vi": "Chúng tôi đã hoàn thành mục tiêu." }
+    ]
+  }
+]</pre>
+        </div>
+      </section>
+
+      <!-- TAB 3: SETTINGS -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h1>Cài đặt Nhắc Nhở &amp; Repit</h1>
+            <p class="subtitle">Tuỳ chỉnh tần suất gửi tin nhắn, chu kỳ lặp lại và giọng đọc Google Translate.</p>
+          </div>
+          <div class="btn-row">
+            <button id="testNotifyBtn" class="btn btn-secondary">🔔 Gửi thử thông báo</button>
+            <button id="saveSettingsBtn" class="btn btn-primary">💾 Lưu cài đặt</button>
+          </div>
+        </div>
+
+        <div id="settingsStatus" class="status-msg"></div>
+
+        <form id="settingsForm" class="settings-grid">
+          <!-- Schedule -->
+          <div class="box">
+            <h3>⏰ Tần suất nhắc học hàng ngày</h3>
+            <label class="checkbox-row">
+              <input type="checkbox" id="reminderEnabled" />
+              <span>Bật nhắc nhở học từ vựng tự động</span>
+            </label>
+
+            <div class="form-group">
+              <label for="reminderMode">Kiểu lịch nhắc &amp; tần suất:</label>
+              <select id="reminderMode">
+                <option value="seconds">Lặp nhanh theo giây (tự bật Popup trên tab web mỗi X giây)</option>
+                <option value="interval">Lặp theo khoảng thời gian (mỗi X phút)</option>
+                <option value="daily_times">Theo các khung giờ cố định mỗi ngày</option>
+              </select>
+            </div>
+
+            <div class="form-group" id="secondsGroup">
+              <label for="intervalSeconds">Số giây xuất hiện 1 lần (tối thiểu 10 giây, VD: 30, 60, 120):</label>
+              <input type="number" id="intervalSeconds" min="10" max="3600" placeholder="60" />
+            </div>
+
+            <div class="form-group" id="intervalGroup">
+              <label for="intervalMinutes">Khoảng cách giữa các lần nhắc (phút):</label>
+              <input type="number" id="intervalMinutes" min="1" max="1440" />
+            </div>
+
+            <div class="form-group" id="dailyTimesGroup">
+              <label for="dailyTimes">Các giờ nhắc trong ngày (cách nhau bằng dấu phẩy, VD: 08:00, 12:30, 20:00):</label>
+              <input type="text" id="dailyTimes" placeholder="08:00, 12:30, 20:00" />
+            </div>
+
+            <div class="form-group">
+              <label for="wordsPerReminder">Số từ mỗi lần nhắc (1 - 5):</label>
+              <input type="number" id="wordsPerReminder" min="1" max="5" />
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="quietHoursEnabled" />
+              <span>Bật giờ yên lặng (không làm phiền ban đêm)</span>
+            </label>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label for="quietStart">Bắt đầu yên lặng:</label>
+                <input type="time" id="quietStart" />
+              </div>
+              <div class="form-group">
+                <label for="quietEnd">Kết thúc yên lặng:</label>
+                <input type="time" id="quietEnd" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Spaced Repetition -->
+          <div class="box">
+            <h3>🔁 Phương pháp lặp lại (Spaced Repetition / Repit)</h3>
+            <div class="form-group">
+              <label for="repitPreset">Chế độ lặp lại:</label>
+              <select id="repitPreset">
+                <option value="standard">Tiêu chuẩn (1, 3, 7, 14, 30 ngày)</option>
+                <option value="intensive">Tăng tốc (0.5, 1, 2, 4, 7, 15 ngày)</option>
+                <option value="relaxed">Thư giãn (2, 5, 10, 21, 45 ngày)</option>
+                <option value="custom">Tuỳ chỉnh thủ công</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="repitIntervals">Chu kỳ các lần ôn (đơn vị: ngày, cách nhau bởi dấu phẩy):</label>
+              <input type="text" id="repitIntervals" placeholder="1, 3, 7, 14, 30" />
+              <small class="muted">Sau khi hoàn thành đủ số lần ôn này, từ sẽ tự động chuyển sang "Đã thuộc hẳn".</small>
+            </div>
+
+            <hr class="sep" />
+
+            <h3>🔊 Âm thanh phát âm (TTS)</h3>
+            <div class="form-group">
+              <label for="ttsProvider">Nguồn phát âm:</label>
+              <select id="ttsProvider">
+                <option value="google">Google Translate Free TTS (tự động dự phòng Chrome TTS)</option>
+                <option value="chrome">Chrome TTS tích hợp sẵn (Offline)</option>
+              </select>
+            </div>
+            <div class="row-2">
+              <div class="form-group">
+                <label for="ttsAccent">Giọng đọc:</label>
+                <select id="ttsAccent">
+                  <option value="en-US">Anh - Mỹ (US)</option>
+                  <option value="en-GB">Anh - Anh (UK)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="ttsRate">Tốc độ đọc (0.7 - 1.3):</label>
+                <input type="number" id="ttsRate" step="0.05" min="0.6" max="1.5" />
+              </div>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="autoPlayOnOpen" />
+              <span>Tự động phát âm khi mở thẻ từ mới</span>
+            </label>
+          </div>
+
+          <!-- Notification Channels -->
+          <div class="box full-width">
+            <h3>📨 Kênh gửi tin nhắn nhắc nhở &amp; Popup tự động</h3>
+            <label class="checkbox-row">
+              <input type="checkbox" id="overlayEnabled" />
+              <span>Tự động bật thẻ Popup nổi ngay trên trang web đang mở (dù đang ở tab nào cũng hiện để nhớ thụ động)</span>
+            </label>
+
+            <div class="form-group" style="max-width: 360px;">
+              <label for="overlayPosition">Vị trí Popup tự động trên màn hình:</label>
+              <select id="overlayPosition">
+                <option value="bottom-right">↘️ Góc dưới bên phải màn hình</option>
+                <option value="top-right">↗️ Góc trên bên phải màn hình</option>
+                <option value="bottom-left">↙️ Góc dưới bên trái màn hình</option>
+                <option value="top-left">↖️ Góc trên bên trái màn hình</option>
+                <option value="center">🎯 Nhảy vào giữa màn hình (nền mờ tập trung)</option>
+              </select>
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="chromeNotifyEnabled" />
+              <span>Gửi thông báo Chrome Desktop (click vào thông báo để mở thẻ học 5W)</span>
+            </label>
+
+            <label class="checkbox-row" style="margin-top: 8px;">
+              <input type="checkbox" id="telegramEnabled" />
+              <span>Gửi tin nhắn qua Telegram Bot (nhắc học ngay cả khi không ngồi máy tính)</span>
+            </label>
+
+            <div class="row-2" style="margin-top: 8px;">
+              <div class="form-group">
+                <label for="telegramBotToken">Telegram Bot Token (từ @BotFather):</label>
+                <input type="password" id="telegramBotToken" placeholder="123456789:ABCdefGHI..." />
+              </div>
+              <div class="form-group">
+                <label for="telegramChatId">Telegram Chat ID:</label>
+                <input type="text" id="telegramChatId" placeholder="987654321" />
+              </div>
+            </div>
+            <small class="muted">
+              Mẹo: Tạo bot bằng <code>@BotFather</code> trên Telegram, nhắn <code>/start</code> cho bot của bạn, rồi lấy Chat ID qua <code>@userinfobot</code>.
+            </small>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- ADD / EDIT WORD MODAL -->
+  <div id="wordModal" class="modal hidden">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="modalTitle">Thêm từ vựng mới</h2>
+        <button id="closeModalBtn" class="icon-close">✕</button>
+      </div>
+      <form id="wordForm" class="modal-body">
+        <input type="hidden" id="editWordId" />
+        <div class="row-2">
+          <div class="form-group">
+            <label>Từ vựng (English) *</label>
+            <input type="text" id="fWord" required placeholder="VD: accomplish" />
+          </div>
+          <div class="form-group">
+            <label>Phiên âm (IPA)</label>
+            <input type="text" id="fIpa" placeholder="/əˈkʌm.plɪʃ/" />
+          </div>
+        </div>
+
+        <div class="row-3">
+          <div class="form-group">
+            <label>Từ loại</label>
+            <input type="text" id="fPos" placeholder="verb, noun, adj..." />
+          </div>
+          <div class="form-group">
+            <label>Trình độ</label>
+            <select id="fLevel">
+              <option value="Core 1000">Core 1000</option>
+              <option value="A1">A1</option>
+              <option value="A2">A2</option>
+              <option value="B1" selected>B1</option>
+              <option value="B2">B2</option>
+              <option value="C1">C1</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Chủ đề</label>
+            <input type="text" id="fTopic" placeholder="Work & Goals" />
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="form-group">
+            <label>Nghĩa tiếng Việt *</label>
+            <input type="text" id="fMeaning" required placeholder="Hoàn thành, đạt được..." />
+          </div>
+          <div class="form-group">
+            <label>Emoji minh hoạ</label>
+            <input type="text" id="fEmoji" placeholder="🏆" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <label>Link ảnh minh hoạ (tuỳ chọn — nếu để trống sẽ tự tạo thẻ ảnh minh hoạ)</label>
+            <button type="button" id="findImageBtn" class="btn btn-secondary btn-sm">🔍 Tìm ảnh Google</button>
+          </div>
+          <input type="url" id="fImage" placeholder="https://..." />
+        </div>
+
+        <div class="fivew-form">
+          <h4>Phương pháp 5W để nhớ sâu</h4>
+          <div class="form-group">
+            <label>What (Bản chất là gì?)</label>
+            <input type="text" id="fWhat" placeholder="Giải thích ngắn gọn bản chất từ..." />
+          </div>
+          <div class="form-group">
+            <label>Why (Tại sao dùng từ này?)</label>
+            <input type="text" id="fWhy" placeholder="Sắc thái, điểm khác biệt so với từ tương đương..." />
+          </div>
+          <div class="form-group">
+            <label>When (Khi nào dùng?)</label>
+            <input type="text" id="fWhen" placeholder="Tình huống/thời điểm sử dụng..." />
+          </div>
+          <div class="form-group">
+            <label>Where (Dùng ở đâu?)</label>
+            <input type="text" id="fWhere" placeholder="Môi trường giao tiếp, email, họp, đời sống..." />
+          </div>
+          <div class="form-group">
+            <label>How (Cụm từ đi kèm / Cách dùng)</label>
+            <input type="text" id="fHow" placeholder="Collocations, cấu trúc câu..." />
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="form-group">
+            <label>Câu ví dụ (EN)</label>
+            <input type="text" id="fExEn" placeholder="We accomplished our goal." />
+          </div>
+          <div class="form-group">
+            <label>Dịch ví dụ (VI)</label>
+            <input type="text" id="fExVi" placeholder="Chúng tôi đã hoàn thành mục tiêu." />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="cancelModalBtn" class="btn btn-secondary">Huỷ</button>
+          <button type="submit" class="btn btn-primary">💾 Lưu từ vựng</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="manager.js"></script>
+</body>
+</html>

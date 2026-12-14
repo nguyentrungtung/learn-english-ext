@@ -1,0 +1,455 @@
+(() => {
+  if (globalThis.__fiveWOverlayLoaded) return;
+  globalThis.__fiveWOverlayLoaded = true;
+
+  const HOST_ID = 'fivew-english-repit-overlay-host';
+  let currentAudio = null;
+  let autoPopupTimerId = null;
+
+  async function checkAndShowDueOverlay() {
+    if (document.visibilityState !== 'visible') return;
+    if (document.getElementById(HOST_ID)) return;
+
+    try {
+      const { user_settings: settings = {}, last_overlay_shown_at: lastShown = 0 } =
+        await chrome.storage.local.get(['user_settings', 'last_overlay_shown_at']);
+
+      const enabled = settings.reminderEnabled !== false && settings.overlayEnabled !== false;
+      if (!enabled) return;
+
+      const mode = settings.reminderMode || 'seconds';
+      if (mode === 'daily_times') return;
+
+      const intervalMs = mode === 'interval'
+        ? Math.max(1, Number(settings.intervalMinutes) || 2) * 60 * 1000
+        : Math.max(10, Number(settings.intervalSeconds) || 60) * 1000;
+
+      if (Date.now() - lastShown < intervalMs) return;
+
+      const res = await chrome.runtime.sendMessage({ type: 'GET_NEXT_OVERLAY_WORD' });
+      if (res?.ok && res.word) {
+        await chrome.storage.local.set({ last_overlay_shown_at: Date.now() });
+        renderOverlay(res.word, res.settings || settings);
+      }
+    } catch (_) {
+      // Ignore if extension context was invalidated after reload
+    }
+  }
+
+  async function syncAutoPopupTimer() {
+    if (autoPopupTimerId) {
+      clearInterval(autoPopupTimerId);
+      autoPopupTimerId = null;
+    }
+
+    // Poll every 5s using shared last_overlay_shown_at timestamp so navigating across pages doesn't reset the countdown
+    autoPopupTimerId = setInterval(checkAndShowDueOverlay, 5000);
+    await checkAndShowDueOverlay();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkAndShowDueOverlay();
+    }
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.user_settings) {
+      syncAutoPopupTimer();
+    }
+  });
+
+  syncAutoPopupTimer();
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'SHOW_VOCAB_OVERLAY' && message.word) {
+      renderOverlay(message.word, message.settings || {});
+      sendResponse({ ok: true });
+    }
+    return false;
+  });
+
+  function removeOverlay() {
+    if (currentAudio) {
+      currentAudio.pause();
+      currentAudio = null;
+    }
+    const existing = document.getElementById(HOST_ID);
+    if (existing) existing.remove();
+  }
+
+  async function playPronunciation(text, accent = 'en-US', rate = 0.95) {
+    if (currentAudio) {
+      currentAudio.pause();
+      currentAudio = null;
+    }
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'FETCH_TTS_AUDIO',
+        text,
+        accent
+      });
+      if (res?.ok && res.dataUrl) {
+        const audio = new Audio(res.dataUrl);
+        audio.playbackRate = Math.min(1.5, Math.max(0.6, Number(rate) || 0.95));
+        currentAudio = audio;
+        await audio.play();
+        return;
+      }
+    } catch (_) {
+      // Fallback to Web Speech API
+    }
+
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = accent;
+      utter.rate = Number(rate) || 0.95;
+      window.speechSynthesis.speak(utter);
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function getNextIntervalLabel(word, settings) {
+    const intervals = settings.repitIntervalsDays?.length
+      ? settings.repitIntervalsDays
+      : [1, 3, 7, 14, 30];
+    const box = word.srs?.box || 0;
+    if (box >= intervals.length) return 'Thuộc!';
+    const days = intervals[box];
+    return days < 1 ? `${Math.round(days * 24)}h` : `${days}d`;
+  }
+
+  function resolveImageUrl(img) {
+    if (!img) return '';
+    if (/^(https?:|data:|blob:|chrome-extension:)/i.test(img)) return img;
+    return chrome.runtime.getURL(img);
+  }
+
+  function renderOverlay(word, settings) {
+    removeOverlay();
+
+    const pos = settings.overlayPosition || 'bottom-right';
+    const isCenter = pos === 'center';
+    const nextLabel = getNextIntervalLabel(word, settings);
+    const example = word.examples?.[0];
+    const imgSrc = resolveImageUrl(word.image);
+    const hasImage = Boolean(imgSrc);
+
+    const host = document.createElement('div');
+    host.id = HOST_ID;
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; inset: 0; pointer-events: none;';
+    const shadow = host.attachShadow({ mode: 'open' });
+
+    const posCss = {
+      'center': 'top: 50%; left: 50%; transform: translate(-50%, -50%);',
+      'bottom-right': 'bottom: 20px; right: 20px;',
+      'top-right': 'top: 20px; right: 20px;',
+      'bottom-left': 'bottom: 20px; left: 20px;',
+      'top-left': 'top: 20px; left: 20px;'
+    }[pos] || 'bottom: 20px; right: 20px;';
+
+    shadow.innerHTML = `
+      <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        .backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(15, 23, 42, 0.48);
+          backdrop-filter: blur(3px);
+          pointer-events: auto;
+        }
+        .card {
+          position: fixed;
+          ${posCss}
+          width: 390px;
+          max-width: calc(100vw - 24px);
+          max-height: calc(100vh - 32px);
+          overflow-y: auto;
+          background: #ffffff;
+          color: #0f172a;
+          border-radius: 16px;
+          border: 1px solid #cbd5e1;
+          box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
+          pointer-events: auto;
+          animation: popIn 0.22s ease-out;
+          font-size: 13px;
+          line-height: 1.45;
+        }
+        @keyframes popIn {
+          from { opacity: 0; transform: ${isCenter ? 'translate(-50%, -48%) scale(0.95)' : 'translateY(12px) scale(0.97)'}; }
+          to { opacity: 1; transform: ${isCenter ? 'translate(-50%, -50%) scale(1)' : 'translateY(0) scale(1)'}; }
+        }
+        .banner {
+          position: relative;
+          aspect-ratio: 480 / 260;
+          width: 100%;
+          background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #ec4899 100%);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          overflow: hidden;
+        }
+        .banner img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+        }
+        .banner-emoji {
+          font-size: 48px;
+          filter: drop-shadow(0 4px 12px rgba(0,0,0,0.25));
+        }
+        .banner-top {
+          position: absolute;
+          top: 8px;
+          left: 10px;
+          right: 10px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+        }
+        .tag {
+          background: rgba(15, 23, 42, 0.65);
+          color: #fff;
+          font-size: 11px;
+          font-weight: 600;
+          padding: 3px 9px;
+          border-radius: 999px;
+        }
+        .close-btn {
+          width: 26px;
+          height: 26px;
+          border-radius: 50%;
+          border: none;
+          background: rgba(15, 23, 42, 0.65);
+          color: #fff;
+          cursor: pointer;
+          font-weight: 700;
+          font-size: 13px;
+          display: grid;
+          place-items: center;
+        }
+        .close-btn:hover { background: rgba(15, 23, 42, 0.9); }
+        .body {
+          padding: 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 9px;
+        }
+        .header-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+          gap: 8px;
+        }
+        .word {
+          font-size: 22px;
+          font-weight: 800;
+          color: #0f172a;
+        }
+        .ipa-row {
+          font-size: 12px;
+          color: #64748b;
+          margin-top: 2px;
+        }
+        .ipa {
+          font-family: ui-monospace, Menlo, monospace;
+          color: #4f46e5;
+          font-weight: 600;
+        }
+        .audio-btns {
+          display: flex;
+          gap: 5px;
+        }
+        .audio-btn {
+          border: 1px solid #e2e8f0;
+          background: #f8fafc;
+          color: #0f172a;
+          border-radius: 8px;
+          padding: 5px 8px;
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .audio-btn:hover {
+          background: #eef2ff;
+          border-color: #4f46e5;
+          color: #4f46e5;
+        }
+        .meaning {
+          background: #eef2ff;
+          border-left: 3px solid #4f46e5;
+          padding: 8px 10px;
+          border-radius: 0 8px 8px 0;
+          font-weight: 700;
+          color: #1e1b4b;
+        }
+        .fivew {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+        }
+        .fivew-item {
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+          border-radius: 8px;
+          padding: 5px 8px;
+          font-size: 12px;
+        }
+        .fivew-item b { color: #4f46e5; }
+        .example {
+          background: #f1f5f9;
+          border-radius: 8px;
+          padding: 8px 10px;
+          font-size: 12px;
+        }
+        .example-en { font-weight: 600; color: #0f172a; }
+        .example-vi { color: #64748b; margin-top: 2px; }
+        .actions {
+          display: grid;
+          grid-template-columns: 1fr 1.3fr 1fr;
+          gap: 6px;
+          margin-top: 2px;
+        }
+        .btn {
+          border: none;
+          border-radius: 9px;
+          padding: 9px 6px;
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .btn-again { background: #fee2e2; color: #dc2626; }
+        .btn-good { background: #4f46e5; color: #fff; }
+        .btn-master { background: #dcfce7; color: #16a34a; }
+      </style>
+      ${isCenter ? '<div class="backdrop" id="backdrop"></div>' : ''}
+      <div class="card" role="dialog" aria-label="Nhắc học từ vựng 5W">
+        <div class="banner">
+          ${hasImage
+            ? `<img id="wordImg" src="${escapeHtml(imgSrc)}" alt="${escapeHtml(word.word)}" />`
+            : `<span class="banner-emoji">${escapeHtml(word.emoji || '📘')}</span>`
+          }
+          <div class="banner-top">
+            <span class="tag">📘 Nhắc học · ${escapeHtml(word.topic || 'English')}</span>
+            <button class="close-btn" id="closeBtn" title="Đóng">✕</button>
+          </div>
+        </div>
+        <div class="body">
+          <div class="header-row">
+            <div>
+              <div class="word">${escapeHtml(word.word)}</div>
+              <div class="ipa-row">
+                <span class="ipa">${escapeHtml(word.ipa || '')}</span>
+                · ${escapeHtml(word.partOfSpeech || '')} (${escapeHtml(word.level || '')})
+              </div>
+            </div>
+            <div class="audio-btns">
+              <button class="audio-btn" id="speakUsBtn">🔊 US</button>
+              <button class="audio-btn" id="speakUkBtn">🇬🇧 UK</button>
+            </div>
+          </div>
+
+          <div class="meaning">${escapeHtml(word.meaning)}</div>
+
+          <div class="fivew">
+            ${word.fiveW?.what ? `<div class="fivew-item"><b>What:</b> ${escapeHtml(word.fiveW.what)}</div>` : ''}
+            ${word.fiveW?.when ? `<div class="fivew-item"><b>When:</b> ${escapeHtml(word.fiveW.when)}</div>` : ''}
+            ${word.fiveW?.where ? `<div class="fivew-item"><b>Where:</b> ${escapeHtml(word.fiveW.where)}</div>` : ''}
+            ${word.fiveW?.how ? `<div class="fivew-item"><b>How:</b> ${escapeHtml(word.fiveW.how)}</div>` : ''}
+          </div>
+
+          ${example ? `
+            <div class="example">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                <div class="example-en">💬 ${escapeHtml(example.en)}</div>
+                <button class="audio-btn" id="translateExBtn" title="Dịch câu ví dụ">🌐 Dịch</button>
+              </div>
+              <div class="example-vi" id="exampleViText">${escapeHtml(example.vi || '⏳ Đang dịch...')}</div>
+            </div>
+          ` : ''}
+
+          <div class="actions">
+            <button class="btn btn-again" id="againBtn">🔄 Quên (10p)</button>
+            <button class="btn btn-good" id="goodBtn">✅ Nhớ (+${nextLabel})</button>
+            <button class="btn btn-master" id="masterBtn">🎓 Đã thuộc</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    (document.body || document.documentElement).appendChild(host);
+
+    const imgEl = shadow.getElementById('wordImg');
+    if (imgEl) {
+      imgEl.addEventListener('error', () => {
+        imgEl.replaceWith(Object.assign(document.createElement('span'), {
+          className: 'banner-emoji',
+          textContent: word.emoji || '📘'
+        }));
+      });
+    }
+
+    shadow.getElementById('closeBtn').addEventListener('click', removeOverlay);
+    const backdrop = shadow.getElementById('backdrop');
+    if (backdrop) backdrop.addEventListener('click', removeOverlay);
+
+    shadow.getElementById('speakUsBtn').addEventListener('click', () => {
+      playPronunciation(word.word, 'en-US', settings.ttsRate);
+    });
+    shadow.getElementById('speakUkBtn').addEventListener('click', () => {
+      playPronunciation(word.word, 'en-GB', settings.ttsRate);
+    });
+
+    const handleReview = async (action) => {
+      await chrome.runtime.sendMessage({
+        type: 'APPLY_REPIT_REVIEW',
+        wordId: word.id,
+        action
+      });
+      removeOverlay();
+    };
+
+    shadow.getElementById('againBtn').addEventListener('click', () => handleReview('again'));
+    shadow.getElementById('goodBtn').addEventListener('click', () => handleReview('good'));
+    shadow.getElementById('masterBtn').addEventListener('click', () => handleReview('mastered'));
+
+    const translateExBtn = shadow.getElementById('translateExBtn');
+    const exampleViText = shadow.getElementById('exampleViText');
+    const runTranslateExample = async () => {
+      if (!example?.en || !exampleViText) return;
+      exampleViText.textContent = '⏳ Đang dịch sang tiếng Việt...';
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: 'TRANSLATE_EN_VI',
+          text: example.en,
+          wordId: word.id
+        });
+        if (res?.ok && res.translated) {
+          example.vi = res.translated;
+          exampleViText.textContent = res.translated;
+          return;
+        }
+      } catch (_) {}
+      exampleViText.textContent = example.vi || 'Không dịch được (kiểm tra mạng).';
+    };
+
+    if (translateExBtn && example) {
+      translateExBtn.addEventListener('click', runTranslateExample);
+      if (!example.vi || example.vi.startsWith('Ví dụ ')) {
+        runTranslateExample();
+      }
+    }
+
+    if (settings.autoPlayOnOpen) {
+      playPronunciation(word.word, settings.ttsAccent || 'en-US', settings.ttsRate);
+    }
+  }
+})();

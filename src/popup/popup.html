@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>5W English Repit</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo">📘</span>
+        <div>
+          <h1>5W English Repit</h1>
+          <div class="stats-row">
+            <span id="streakBadge" class="pill pill-warm">🔥 0 ngày</span>
+            <span id="dueBadge" class="pill pill-primary">Cần ôn: 0</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="openManagerBtn" class="icon-btn" title="Quản lý từ vựng &amp; JSON">📚</button>
+        <button id="openSettingsBtn" class="icon-btn" title="Cài đặt Repit &amp; Thông báo">⚙️</button>
+      </div>
+    </header>
+
+    <main id="cardContainer" class="card-container">
+      <div class="loading">Đang tải từ vựng...</div>
+    </main>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
