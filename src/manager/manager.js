@@ -12,6 +12,7 @@ import {
   deleteWord,
   applyRepitReview,
   normalizeWord,
+  isBackupSnapshot,
   REPIT_PRESETS
 } from '../shared/storage.js';
 import { speakText } from '../shared/tts.js';
@@ -112,7 +113,7 @@ async function renderStatsTab() {
   const kpi = (label, value, hint = '') => `
     <div class="kpi"><div class="kpi-value">${value}</div><div class="kpi-label">${label}</div>${hint ? `<div class="kpi-hint">${hint}</div>` : ''}</div>`;
   document.getElementById('statsKpis').innerHTML = [
-    kpi('Hôm nay: thẻ đã hiện', today.shown || 0, `từ mới ${today.newShown || 0}/${newLimit} · gõ đúng ${today.typedOk || 0} · ôn ${today.reviews || 0}`),
+    kpi('Hôm nay: thẻ đã hiện', today.shown || 0, `từ mới ${Math.max(0, (today.newShown || 0) - (today.knownOnSight || 0))}/${newLimit}${today.knownOnSight ? ` (+${today.knownOnSight} từ đã biết)` : ''} · gõ đúng ${today.typedOk || 0} · ôn ${today.reviews || 0}`),
     kpi('Từ đã gặp', seen.length, `trên ${vocabCache.length} từ`),
     kpi('Từ đã trả lời (học)', answered.length, `${mastered} từ đã thuộc`),
     kpi('Cần ôn lại ngay', relearnDue, 'từ đã học đến hạn'),
@@ -126,13 +127,16 @@ async function renderStatsTab() {
     const key = localDateKey(now - i * 86400000);
     days.push({ key, ...(daily[key] || {}) });
   }
-  const max = Math.max(1, ...days.map((d) => d.shown || 0));
-  const dayTip = (d) => `${dayLabel(d.key)}: hiện ${d.shown || 0} thẻ, ${d.newShown || 0} từ mới, gõ đúng ${d.typedOk || 0}, gõ sai ${d.typedWrong || 0}, nhớ ${d.good || 0}, quên ${d.again || 0}, đóng bỏ qua ${d.dismissed || 0}`;
-  const chartHtml = days.some((d) => (d.shown || 0) > 0) ? `
+  // A day's activity: cards answered (reviews) or shown, whichever is larger.
+  // Older days were recorded before "shown" existed, so reviews is the reliable count there.
+  const dayCount = (d) => Math.max(d.shown || 0, d.reviews || 0);
+  const max = Math.max(1, ...days.map(dayCount));
+  const dayTip = (d) => `${dayLabel(d.key)}: ${d.reviews || 0} lượt ôn, hiện ${d.shown || 0} thẻ, ${d.newWords || d.newShown || 0} từ mới, gõ đúng ${d.typedOk || 0}, nhớ ${d.good || 0}, quên ${d.again || 0}, thuộc ${d.mastered || 0}${d.estimated ? ' (một phần ước tính)' : ''}`;
+  const chartHtml = days.some((d) => dayCount(d) > 0) ? `
     <div class="bars">
       ${days.map((d) => `<div class="bar-col" title="${escapeHtml(dayTip(d))}">
-          <div class="bar-val">${d.shown || ''}</div>
-          <div class="bar-track"><div class="bar" style="height:${((d.shown || 0) / max) * 100}%"></div></div>
+          <div class="bar-val">${dayCount(d) || ''}</div>
+          <div class="bar-track"><div class="bar" style="height:${(dayCount(d) / max) * 100}%"></div></div>
           <div class="bar-label">${dayLabel(d.key)}</div>
         </div>`).join('')}
     </div>` : '<p class="muted">Chưa có dữ liệu. Số lần thẻ hiện ra được ghi lại từ bây giờ.</p>';
@@ -144,10 +148,11 @@ async function renderStatsTab() {
   }).sort().reverse();
   const tableHtml = dayKeys.length ? `
     <div class="table-wrap"><table class="stats-table">
-      <thead><tr><th>Ngày</th><th class="num">Thẻ hiện</th><th class="num">Từ mới</th><th class="num">Gõ đúng</th><th class="num">Gõ sai</th><th class="num">Nhớ</th><th class="num">Quên</th><th class="num">Đã thuộc</th><th class="num">Đóng bỏ qua</th></tr></thead>
+      <thead><tr><th>Ngày</th><th class="num">Lượt ôn</th><th class="num">Thẻ hiện</th><th class="num">Từ mới</th><th class="num">Gõ đúng</th><th class="num">Gõ sai</th><th class="num">Nhớ</th><th class="num">Quên</th><th class="num">Đã thuộc</th><th class="num">Đóng bỏ qua</th></tr></thead>
       <tbody>${dayKeys.map((k) => {
         const d = daily[k];
-        return `<tr><td>${k}</td><td class="num">${d.shown || 0}</td><td class="num">${d.newShown || 0}</td><td class="num">${d.typedOk || 0}</td><td class="num">${d.typedWrong || 0}</td><td class="num">${d.good || 0}</td><td class="num">${d.again || 0}</td><td class="num">${d.mastered || 0}</td><td class="num">${d.dismissed || 0}</td></tr>`;
+        const est = d.estimated ? ` <span class="muted" title="${d.unlogged || 0} lượt ôn trước khi có thống kê theo ngày: không rõ nhớ/quên/thuộc">(ước tính)</span>` : '';
+        return `<tr><td>${k}${est}</td><td class="num">${d.reviews || 0}</td><td class="num">${d.shown || 0}</td><td class="num">${Math.max(d.newWords || 0, d.newShown || 0)}</td><td class="num">${d.typedOk || 0}</td><td class="num">${d.typedWrong || 0}</td><td class="num">${d.good || 0}</td><td class="num">${d.again || 0}</td><td class="num">${d.mastered || 0}</td><td class="num">${d.dismissed || 0}</td></tr>`;
       }).join('')}</tbody>
     </table></div>` : '';
   document.getElementById('statsDaily').innerHTML = chartHtml + (tableHtml ? `<h4 style="margin:16px 0 0;">Chi tiết từng ngày học</h4>${tableHtml}` : '');
@@ -519,6 +524,54 @@ exportJsonBtn.addEventListener('click', () => {
   downloadJsonFile(`vocab_5w_backup_${dateStr}.json`, vocabCache);
 });
 
+// Progress backup / restore (per-day files in Downloads/5W-English-backup/)
+const backupStatus = document.getElementById('backupStatus');
+
+async function showLastBackup() {
+  const { last_backup_at: at, last_backup_file: file, last_backup_error: err } =
+    await chrome.storage.local.get(['last_backup_at', 'last_backup_file', 'last_backup_error']);
+  backupStatus.textContent = (at ? `Lần sao lưu gần nhất: ${formatDateTime(at)} → Downloads/${file}` : 'Chưa có bản sao lưu nào.')
+    + (err ? ` ⚠️ Lần sao lưu tự động lỗi lúc ${formatDateTime(err.at)}: ${err.message}` : '');
+}
+showLastBackup();
+
+document.getElementById('backupNowBtn').addEventListener('click', async () => {
+  backupStatus.textContent = '⏳ Đang sao lưu...';
+  const res = await chrome.runtime.sendMessage({ type: 'BACKUP_NOW' }).catch((err) => ({ ok: false, error: err.message }));
+  if (res?.ok) await showLastBackup();
+  else backupStatus.textContent = `❌ Lỗi sao lưu: ${res?.error || 'không rõ'}`;
+});
+
+document.getElementById('restoreFileInput').addEventListener('change', async (e) => {
+  const files = [...(e.target.files || [])];
+  if (!files.length) return;
+  backupStatus.textContent = `⏳ Đang đọc ${files.length} file...`;
+  try {
+    const snapshots = [];
+    const bad = [];
+    for (const f of files) {
+      try {
+        const obj = JSON.parse(await f.text());
+        if (isBackupSnapshot(obj)) snapshots.push(obj);
+        else bad.push(f.name);
+      } catch (_) {
+        bad.push(f.name);
+      }
+    }
+    if (!snapshots.length) throw new Error('Không có file sao lưu hợp lệ (file từ thư mục 5W-English-backup).');
+    const res = await chrome.runtime.sendMessage({ type: 'RESTORE_BACKUPS', snapshots });
+    if (!res?.ok) throw new Error(res?.error || 'không rõ');
+    const r = res.result;
+    backupStatus.textContent = `✅ Đã gộp ${r.files} file: cập nhật tiến độ ${r.wordsUpdated} từ, thêm ${r.wordsAdded} từ, ${r.days} ngày thống kê.`
+      + (bad.length ? ` Bỏ qua: ${bad.join(', ')}` : '');
+    await refreshAll();
+  } catch (err) {
+    backupStatus.textContent = `❌ ${err.message}`;
+  } finally {
+    e.target.value = '';
+  }
+});
+
 downloadTemplateBtn.addEventListener('click', () => {
   downloadJsonFile('vocab_5w_template.json', vocabCache.slice(0, 3));
 });
@@ -563,6 +616,7 @@ function populateSettingsForm(s) {
   document.getElementById('autoPlayOnOpen').checked = Boolean(s.autoPlayOnOpen);
 
   document.getElementById('overlayEnabled').checked = s.overlayEnabled !== false;
+  document.getElementById('wordPickerEnabled').checked = s.wordPickerEnabled !== false;
   document.getElementById('overlayPosition').value = s.overlayPosition || 'bottom-right';
   document.getElementById('chromeNotifyEnabled').checked = Boolean(s.chromeNotifyEnabled);
   document.getElementById('telegramEnabled').checked = Boolean(s.telegramEnabled);
@@ -590,7 +644,7 @@ saveSettingsBtn.addEventListener('click', async () => {
     intervalMinutes: Math.max(1, Number(document.getElementById('intervalMinutes').value) || 120),
     dailyTimes: parsedTimes.length ? parsedTimes : ['08:00', '12:30', '20:00'],
     wordsPerReminder: Math.max(1, Math.min(5, Number(document.getElementById('wordsPerReminder').value) || 1)),
-    newWordsPerDay: Math.max(5, Math.min(100, Number(document.getElementById('newWordsPerDay').value) || 20)),
+    newWordsPerDay: Math.max(5, Math.min(200, Number(document.getElementById('newWordsPerDay').value) || 20)),
     quietHoursEnabled: document.getElementById('quietHoursEnabled').checked,
     quietStart: document.getElementById('quietStart').value || '23:00',
     quietEnd: document.getElementById('quietEnd').value || '07:00',
@@ -603,6 +657,7 @@ saveSettingsBtn.addEventListener('click', async () => {
     ttsRate: Number(document.getElementById('ttsRate').value) || 0.95,
     autoPlayOnOpen: document.getElementById('autoPlayOnOpen').checked,
     overlayEnabled: document.getElementById('overlayEnabled').checked,
+    wordPickerEnabled: document.getElementById('wordPickerEnabled').checked,
     overlayPosition: document.getElementById('overlayPosition').value,
     chromeNotifyEnabled: document.getElementById('chromeNotifyEnabled').checked,
     telegramEnabled: document.getElementById('telegramEnabled').checked,

@@ -9,12 +9,15 @@
     "notifications",
     "tts",
     "tabs",
-    "scripting"
+    "scripting",
+    "contextMenus",
+    "downloads"
   ],
   "host_permissions": [
     "https://translate.google.com/*",
     "https://translate.google.co.uk/*",
     "https://dict.youdao.com/*",
+    "https://api.dictionaryapi.dev/*",
     "https://translate.googleapis.com/*",
     "https://api.telegram.org/*",
     "<all_urls>"
@@ -40,7 +43,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["src/content/overlay.js"],
+      "js": ["src/content/overlay.js", "src/content/word-picker.js"],
       "run_at": "document_idle"
     }
   ],

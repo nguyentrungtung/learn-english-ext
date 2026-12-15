@@ -6,26 +6,167 @@ import {
   getDueWords,
   getNextStudyWords,
   recordWordEvent,
-  applyRepitReview
+  applyRepitReview,
+  addWordIfMissing,
+  backfillDailyStats,
+  buildBackupSnapshot,
+  restoreFromBackups,
+  localDateKey
 } from '../shared/storage.js';
+import { cleanSelection, findExistingWord, buildWordFromWeb } from '../shared/word-lookup.js';
 import { fetchPronunciationAudio } from '../shared/tts.js';
 
 const ALARM_PREFIX = 'vocab_reminder_';
 const BADGE_ALARM = 'vocab_badge_refresh';
 
+const CONTEXT_MENU_ADD = 'fivew_add_selection';
+const BACKUP_ALARM = 'daily_progress_backup';
+const BACKUP_FOLDER = '5W-English-backup';
+
+/**
+ * Save learning progress to Downloads/5W-English-backup/YYYY-MM-DD.json (once a day, or on demand).
+ * The file lives outside the extension, so it survives reinstalling / removing it.
+ */
+async function runProgressBackup({ force = false } = {}) {
+  const today = localDateKey();
+  const { last_backup_date: lastDate } = await chrome.storage.local.get('last_backup_date');
+  if (!force && lastDate === today) return { ok: true, skipped: true };
+
+  const snapshot = await buildBackupSnapshot();
+  const hasProgress = (snapshot.stats.totalReviews || 0) > 0 || snapshot.vocab.length > 0;
+  if (!hasProgress && !force) return { ok: true, skipped: true };
+
+  const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const filename = `${BACKUP_FOLDER}/${today}.json`;
+  await chrome.downloads.download({
+    url: `data:application/json;base64,${btoa(binary)}`,
+    filename,
+    conflictAction: 'overwrite',
+    saveAs: false
+  });
+  const info = { last_backup_date: today, last_backup_at: Date.now(), last_backup_file: filename };
+  await chrome.storage.local.set(info);
+  return { ok: true, ...info };
+}
+
+async function setupBackupAlarm() {
+  const existing = await chrome.alarms.get(BACKUP_ALARM);
+  if (!existing) chrome.alarms.create(BACKUP_ALARM, { delayInMinutes: 1, periodInMinutes: 60 });
+}
+
+/** Daily backup that never throws: a failure is kept in storage so the manager page can show it. */
+async function safeBackup(opts) {
+  try {
+    const res = await runProgressBackup(opts);
+    if (!res.skipped) await chrome.storage.local.remove('last_backup_error');
+    return res;
+  } catch (err) {
+    const error = { at: Date.now(), message: String(err?.message || err) };
+    await chrome.storage.local.set({ last_backup_error: error });
+    console.warn('Backup failed:', err);
+    return { ok: false, error: error.message };
+  }
+}
+
+async function startupMaintenance() {
+  await backfillDailyStats().catch((err) => console.warn('Backfill failed:', err));
+  await migrateSettings().catch((err) => console.warn('Settings migration failed:', err));
+  await setupBackupAlarm();
+  await safeBackup();
+}
+
+/** One-time: the old maximum of new words per day was 100; raise it to the recommended 150. */
+async function migrateSettings() {
+  const { user_settings: settings, settings_migrate_v1: done } = await chrome.storage.local.get(['user_settings', 'settings_migrate_v1']);
+  if (done) return;
+  if (settings && Number(settings.newWordsPerDay) === 100) {
+    await chrome.storage.local.set({ user_settings: { ...settings, newWordsPerDay: 150 } });
+  }
+  await chrome.storage.local.set({ settings_migrate_v1: true });
+}
+
+// Also on every service-worker start (both steps are no-ops once done)
+startupMaintenance();
+
+function setupContextMenu() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: CONTEXT_MENU_ADD,
+      title: '➕ Thêm "%s" vào 5W English',
+      contexts: ['selection']
+    });
+  });
+}
+
+/**
+ * Check the vocab list for the word; add it (with looked-up meaning) if missing.
+ * @returns {Promise<{ok: boolean, status?: 'added'|'exists', match?: string, word?: object, error?: string}>}
+ */
+async function addWordFromPage({ text, context, sourceUrl, sourceTitle, force = false }) {
+  const headword = cleanSelection(text);
+  if (!headword) return { ok: false, error: 'Hãy chọn 1 từ hoặc cụm từ tiếng Anh (tối đa 4 từ).' };
+
+  const list = await getVocabList();
+  // force: the user confirmed a word that only looked like a form of an existing word
+  const found = findExistingWord(list, headword, { exactOnly: force });
+  if (found) return { ok: true, status: 'exists', match: found.match, word: found.word, query: headword };
+
+  let entry;
+  try {
+    entry = await buildWordFromWeb(headword, { context, sourceUrl, sourceTitle });
+  } catch (err) {
+    return { ok: false, error: err.message || 'Không tra được từ (kiểm tra mạng).' };
+  }
+  const res = await addWordIfMissing(entry, (l) => findExistingWord(l, headword, { exactOnly: force }));
+  if (res.added) await updateDueBadge();
+  return { ok: true, status: res.added ? 'added' : 'exists', match: res.match, word: res.word, query: headword };
+}
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== CONTEXT_MENU_ADD || !info.selectionText) return;
+  // Prefer the content script: it knows the sentence around the selection and shows the result
+  if (tab?.id) {
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: 'PICKER_ADD_SELECTION', text: info.selectionText });
+      return;
+    } catch (_) {
+      // No content script on this page (e.g. PDF viewer): add directly
+    }
+  }
+  const res = await addWordFromPage({ text: info.selectionText, sourceUrl: tab?.url, sourceTitle: tab?.title });
+  const title = !res.ok ? '⚠️ Không thêm được từ'
+    : res.status === 'added' ? `✅ Đã thêm "${res.word.word}"` : `ℹ️ "${res.word.word}" đã có trong kho`;
+  chrome.notifications.create({
+    type: 'basic',
+    iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
+    title,
+    message: res.ok ? res.word.meaning || '' : res.error
+  });
+});
+
 chrome.runtime.onInstalled.addListener(async () => {
+  setupContextMenu();
   await ensureInitialized();
+  await startupMaintenance();
   await setupAlarms();
   await updateDueBadge();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  setupContextMenu();
   await ensureInitialized();
+  await startupMaintenance();
   await setupAlarms();
   await updateDueBadge();
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === BACKUP_ALARM) {
+    await safeBackup();
+    return;
+  }
   if (alarm.name === BADGE_ALARM) {
     await updateDueBadge();
     return;
@@ -63,15 +204,39 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
 
     if (message?.type === 'APPLY_REPIT_REVIEW') {
-      await applyRepitReview(message.wordId, message.action);
-      await updateDueBadge();
-      sendResponse({ ok: true });
+      try {
+        const result = await applyRepitReview(message.wordId, message.action);
+        await updateDueBadge();
+        sendResponse({ ok: true, result });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
       return;
     }
 
     if (message?.type === 'WORD_EVENT') {
-      await recordWordEvent(message.wordId, message.event);
-      sendResponse({ ok: true });
+      try {
+        const result = await recordWordEvent(message.wordId, message.event);
+        sendResponse({ ok: true, result });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (message?.type === 'BACKUP_NOW') {
+      sendResponse(await safeBackup({ force: true }));
+      return;
+    }
+
+    if (message?.type === 'RESTORE_BACKUPS') {
+      try {
+        const result = await restoreFromBackups(message.snapshots || []);
+        await updateDueBadge();
+        sendResponse({ ok: true, result });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
       return;
     }
 
@@ -113,6 +278,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       } catch (err) {
         sendResponse({ ok: false, error: err.message });
       }
+      return;
+    }
+
+    if (message?.type === 'ADD_WORD_FROM_PAGE') {
+      sendResponse(await addWordFromPage(message));
       return;
     }
 

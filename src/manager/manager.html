@@ -66,7 +66,7 @@
         <div id="statsKpis" class="stats-kpis"></div>
 
         <div class="box" style="margin-top:16px;">
-          <h3 style="margin:0;">Số lần thẻ từ hiện ra 14 ngày gần nhất</h3>
+          <h3 style="margin:0;">Số lượt học mỗi ngày (14 ngày gần nhất)</h3>
           <p class="muted" style="margin:4px 0 0;">Di chuột lên cột để xem chi tiết ngày đó. Bảng chi tiết ở bên dưới.</p>
           <div id="statsDaily" class="daily-chart"></div>
         </div>
@@ -126,6 +126,23 @@
               <button id="downloadTemplateBtn" class="btn btn-secondary">📄 Tải file JSON mẫu</button>
             </div>
           </div>
+        </div>
+
+        <div class="box" style="margin-top: 16px;">
+          <h3>💾 Sao lưu &amp; khôi phục tiến độ học (theo ngày)</h3>
+          <p class="muted">
+            Mỗi ngày extension tự lưu 1 file vào <code>Downloads/5W-English-backup/YYYY-MM-DD.json</code>
+            (tiến độ từng từ, thống kê từng ngày, nhật ký học). File nằm ngoài extension nên không mất kể cả khi gỡ cài đặt.
+            Khôi phục: chọn 1 hoặc nhiều file ngày cùng lúc — dữ liệu được <b>gộp</b>, không ghi đè mất tiến độ hiện tại.
+          </p>
+          <div class="btn-row">
+            <button id="backupNowBtn" class="btn btn-primary">💾 Sao lưu ngay</button>
+            <label class="btn btn-secondary" style="cursor:pointer;">
+              ♻️ Khôi phục từ file sao lưu…
+              <input id="restoreFileInput" type="file" accept=".json,application/json" multiple style="display:none;" />
+            </label>
+          </div>
+          <div id="backupStatus" class="status-msg"></div>
         </div>
 
         <div class="box" style="margin-top: 16px;">
@@ -209,9 +226,9 @@
             </div>
 
             <div class="form-group">
-              <label for="newWordsPerDay">Số từ MỚI tối đa mỗi ngày (5 - 100):</label>
-              <input type="number" id="newWordsPerDay" min="5" max="100" />
-              <small class="muted">Thẻ nhắc luôn ưu tiên từ đến hạn ôn và từ vừa bấm Quên. Khi đã đủ số từ mới trong ngày, thẻ sẽ nhắc lại các từ bạn đang học thay vì đưa thêm từ mới.</small>
+              <label for="newWordsPerDay">Số từ MỚI tối đa mỗi ngày (5 - 200, gợi ý 150 nếu online cả ngày):</label>
+              <input type="number" id="newWordsPerDay" min="5" max="200" />
+              <small class="muted">Thẻ nhắc luôn ưu tiên từ đến hạn ôn và từ vừa bấm Quên. Từ bấm "Đã thuộc" ngay lần đầu gặp (đã biết sẵn) không tính vào số này. Mỗi từ mới sẽ quay lại ôn ~5 lần trong 2 tháng: 150 từ mới/ngày ≈ 600-800 thẻ/ngày sau 1 tháng.</small>
             </div>
 
             <label class="checkbox-row">
@@ -295,6 +312,10 @@
             <label class="checkbox-row">
               <input type="checkbox" id="overlayEnabled" />
               <span>Tự động bật thẻ Popup nổi ngay trên trang web đang mở (dù đang ở tab nào cũng hiện để nhớ thụ động)</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="wordPickerEnabled" />
+              <span>Hiện nút "➕ Thêm từ" khi bôi đen từ tiếng Anh trên trang web (chuột phải → "Thêm vào 5W English" luôn dùng được)</span>
             </label>
 
             <div class="form-group" style="max-width: 360px;">

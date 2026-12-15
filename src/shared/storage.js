@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS = {
 
   // Notification & Auto-Popup Overlay channels
   overlayEnabled: true,
+  wordPickerEnabled: true, // show "➕ Thêm từ" button when selecting text on web pages
   overlayPosition: 'bottom-right', // 'center' | 'bottom-right' | 'top-right' | 'bottom-left' | 'top-left'
   chromeNotifyEnabled: true,
   telegramEnabled: false,
@@ -262,7 +263,7 @@ export async function getStats() {
  * Update daily study streak and total reviews.
  */
 function emptyDay() {
-  return { reviews: 0, again: 0, good: 0, mastered: 0, newWords: 0, shown: 0, newShown: 0, typedOk: 0, typedWrong: 0, dismissed: 0 };
+  return { knownOnSight: 0, reviews: 0, again: 0, good: 0, mastered: 0, newWords: 0, shown: 0, newShown: 0, typedOk: 0, typedWrong: 0, dismissed: 0 };
 }
 
 export async function getWordActivity() {
@@ -275,7 +276,28 @@ export async function getWordActivity() {
  * 'shown' (card appeared), 'typed_ok' / 'typed_wrong' (typing quiz), 'dismissed' (closed with ✕).
  * Per word: shown, typedOk, typedWrong, dismissed, firstShown, lastShown. Per day: same counters.
  */
+const IS_SERVICE_WORKER = typeof ServiceWorkerGlobalScope !== 'undefined' && self instanceof ServiceWorkerGlobalScope;
+
+/**
+ * Popup / manager pages run in other JS contexts with their own lock; two contexts writing the
+ * same storage keys at once lose updates. Send writes to the service worker so one lock covers all.
+ */
+async function viaServiceWorker(message, fallback) {
+  if (IS_SERVICE_WORKER || typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return fallback();
+  try {
+    const res = await chrome.runtime.sendMessage(message);
+    if (res) return res.result ?? null; // handled by the service worker (even if it failed): don't write twice
+  } catch (_) {
+    // service worker unreachable: write locally
+  }
+  return fallback();
+}
+
 export function recordWordEvent(wordId, event) {
+  return viaServiceWorker({ type: 'WORD_EVENT', wordId, event }, () => recordWordEventLocal(wordId, event));
+}
+
+export function recordWordEventLocal(wordId, event) {
   return withLock(async () => {
     const now = Date.now();
     const data = await chrome.storage.local.get([STORAGE_KEYS.ACTIVITY, STORAGE_KEYS.STATS, STORAGE_KEYS.HISTORY, STORAGE_KEYS.VOCAB]);
@@ -315,6 +337,7 @@ export function recordWordEvent(wordId, event) {
       update[STORAGE_KEYS.HISTORY] = history.length > HISTORY_LIMIT ? history.slice(-HISTORY_LIMIT) : history;
     }
     await chrome.storage.local.set(update);
+    await appendDayLog({ t: now, id: wordId, word: (data[STORAGE_KEYS.VOCAB] || []).find((w) => w.id === wordId)?.word || '', action: event });
     return a;
   });
 }
@@ -431,7 +454,8 @@ export async function getNextStudyWords(count = 1, { excludeIds = [] } = {}) {
   return pickStudyWords(list, count, {
     excludeIds,
     activity,
-    newShownToday: today.newShown || 0,
+    // Words marked "Đã thuộc" the first time they appear were already known: they don't use the quota
+    newShownToday: Math.max(0, (today.newShown || 0) - (today.knownOnSight || 0)),
     newWordsPerDay: settings.newWordsPerDay
   });
 }
@@ -455,6 +479,10 @@ async function appendHistory(entry) {
  * - 'mastered': mark as mastered immediately (stops repeating)
  */
 export function applyRepitReview(wordId, action) {
+  return viaServiceWorker({ type: 'APPLY_REPIT_REVIEW', wordId, action }, () => applyRepitReviewLocal(wordId, action));
+}
+
+export function applyRepitReviewLocal(wordId, action) {
   return withLock(() => applyRepitReviewUnlocked(wordId, action));
 }
 
@@ -512,11 +540,14 @@ async function applyRepitReviewUnlocked(wordId, action) {
       const day = stats.daily?.[localDateKey(now)];
       if (day) {
         day.newWords = (day.newWords || 0) + 1;
+        // Already known at first sight: does not use up today's new-word quota
+        if (action === 'mastered') day.knownOnSight = (day.knownOnSight || 0) + 1;
         await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
       }
     }
   }
   await appendHistory({ id: word.id, word: word.word, action, ts: now, box: word.srs.box });
+  await appendDayLog({ t: now, id: word.id, word: word.word, action, box: word.srs.box, isNew });
   return word;
 }
 
@@ -547,4 +578,245 @@ export async function deleteWord(wordId) {
   const filtered = list.filter((w) => w.id !== wordId);
   await saveVocabList(filtered);
   return filtered;
+}
+
+/**
+ * Add a word only if `findExisting(list)` finds nothing (checked inside the lock,
+ * so two tabs adding the same word at once cannot create a duplicate).
+ * @returns {Promise<{added: boolean, word: object, match?: string}>}
+ */
+export function addWordIfMissing(wordData, findExisting) {
+  return withLock(async () => {
+    const list = await getVocabList();
+    const existing = findExisting(list);
+    if (existing) return { added: false, word: existing.word, match: existing.match };
+    const normalized = normalizeWord(wordData);
+    list.unshift(normalized);
+    await saveVocabList(list);
+    return { added: true, word: normalized };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Per-day log: one storage key per date ("daylog_2026-12-15"), never trimmed.
+// ---------------------------------------------------------------------------
+const DAYLOG_PREFIX = 'daylog_';
+
+async function appendDayLog(event) {
+  const date = localDateKey(event.t);
+  const key = DAYLOG_PREFIX + date;
+  const { [key]: log } = await chrome.storage.local.get(key);
+  const next = log && Array.isArray(log.events) ? log : { date, events: [] };
+  next.events.push(event);
+  await chrome.storage.local.set({ [key]: next });
+}
+
+/** @returns {Promise<Record<string, {date: string, events: object[]}>>} keyed by date */
+export async function getDayLogs() {
+  const all = await chrome.storage.local.get(null);
+  const out = {};
+  for (const [k, v] of Object.entries(all)) {
+    if (k.startsWith(DAYLOG_PREFIX) && v?.events) out[k.slice(DAYLOG_PREFIX.length)] = v;
+  }
+  return out;
+}
+
+/**
+ * One-time repair: reviews done before per-day counters existed were counted in totalReviews
+ * but not in stats.daily. Attribute them (estimated) to the first study day.
+ */
+export function backfillDailyStats() {
+  return withLock(async () => {
+    const data = await chrome.storage.local.get([STORAGE_KEYS.STATS, STORAGE_KEYS.VOCAB, 'stats_backfill_v1']);
+    if (data.stats_backfill_v1) return false;
+    const stats = data[STORAGE_KEYS.STATS];
+    const vocab = data[STORAGE_KEYS.VOCAB] || [];
+    const daily = stats?.daily || {};
+    const firstDay = Object.keys(daily).sort()[0];
+    if (stats && firstDay) {
+      const logged = Object.values(daily).reduce((sum, d) => sum + (d.reviews || 0), 0);
+      const missingReviews = Math.max(0, (stats.totalReviews || 0) - logged);
+      // Words learned before firstReview was tracked
+      const missingNew = vocab.filter((w) => (w.srs?.reviewCount || 0) > 0 && !w.srs?.firstReview).length;
+      if (missingReviews || missingNew) {
+        const day = { ...emptyDay(), ...daily[firstDay] };
+        day.reviews += missingReviews;
+        day.newWords = (day.newWords || 0) + missingNew;
+        day.unlogged = missingReviews; // reviews whose result (nhớ/quên/thuộc) was not recorded
+        day.estimated = true;
+        daily[firstDay] = day;
+        stats.daily = daily;
+        await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
+      }
+    }
+    await chrome.storage.local.set({ stats_backfill_v1: true });
+    return true;
+  }).then(() => backfillKnownOnSight());
+}
+
+/**
+ * One-time: count words marked "Đã thuộc" at their very first answer (already known) for days
+ * recorded before knownOnSight existed, so they stop using up that day's new-word quota.
+ */
+function backfillKnownOnSight() {
+  return withLock(async () => {
+    const data = await chrome.storage.local.get([STORAGE_KEYS.STATS, STORAGE_KEYS.VOCAB, 'stats_backfill_v2']);
+    if (data.stats_backfill_v2) return false;
+    const stats = data[STORAGE_KEYS.STATS];
+    if (stats?.daily) {
+      const perDay = {};
+      for (const w of data[STORAGE_KEYS.VOCAB] || []) {
+        const srs = w.srs || {};
+        if (srs.mastered && srs.firstReview && (srs.reviewCount || 0) === 1) {
+          const day = localDateKey(srs.firstReview);
+          perDay[day] = (perDay[day] || 0) + 1;
+        }
+      }
+      for (const [day, n] of Object.entries(perDay)) {
+        if (stats.daily[day]) stats.daily[day].knownOnSight = Math.max(stats.daily[day].knownOnSight || 0, n);
+      }
+      await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
+    }
+    await chrome.storage.local.set({ stats_backfill_v2: true });
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Backup / restore of learning progress (independent of the bundled word data)
+// ---------------------------------------------------------------------------
+// Bundled (reviewed) words can be rebuilt from data/vocab.json: only their progress is backed up
+const isBundled = (w) => Boolean(w.reviewed) && !w.userEdited;
+
+export async function buildBackupSnapshot() {
+  const all = await chrome.storage.local.get(null);
+  const vocab = all[STORAGE_KEYS.VOCAB] || [];
+  const dayLogs = {};
+  for (const [k, v] of Object.entries(all)) {
+    if (k.startsWith(DAYLOG_PREFIX)) dayLogs[k.slice(DAYLOG_PREFIX.length)] = v;
+  }
+  return {
+    app: '5w-english-repit',
+    type: 'progress-backup',
+    version: 1,
+    date: localDateKey(),
+    createdAt: new Date().toISOString(),
+    // Bundled words: progress only. Own / web-added / edited words: the full entry.
+    vocab: vocab
+      .filter((w) => !isBundled(w) || (w.srs?.reviewCount || 0) > 0)
+      .map((w) => (isBundled(w) ? { id: w.id, word: w.word, srs: w.srs } : w)),
+    stats: all[STORAGE_KEYS.STATS] || {},
+    activity: all[STORAGE_KEYS.ACTIVITY] || {},
+    history: all[STORAGE_KEYS.HISTORY] || [],
+    settings: all[STORAGE_KEYS.SETTINGS] || {},
+    dayLogs
+  };
+}
+
+export function isBackupSnapshot(obj) {
+  return Boolean(obj && obj.type === 'progress-backup' && Array.isArray(obj.vocab));
+}
+
+const progressScore = (srs) => [(srs?.reviewCount || 0), (srs?.lastReview || 0)];
+const isAhead = (a, b) => {
+  const [ra, la] = progressScore(a);
+  const [rb, lb] = progressScore(b);
+  return ra > rb || (ra === rb && la > lb);
+};
+
+/**
+ * Merge one or more backups into current storage. Never loses data: for every word / day /
+ * counter the larger value wins, day-log events are united.
+ */
+export function restoreFromBackups(snapshots) {
+  return withLock(async () => {
+    const all = await chrome.storage.local.get(null);
+    const vocab = all[STORAGE_KEYS.VOCAB] || [];
+    const stats = all[STORAGE_KEYS.STATS] || { totalReviews: 0, streakDays: 0, lastStudyDate: null };
+    const activity = all[STORAGE_KEYS.ACTIVITY] || {};
+    let history = all[STORAGE_KEYS.HISTORY] || [];
+    const update = {};
+    const summary = { files: 0, wordsUpdated: 0, wordsAdded: 0, days: new Set() };
+
+    const byId = new Map(vocab.map((w, i) => [w.id, i]));
+    const byWord = new Map(vocab.map((w, i) => [wordKey(w.word), i]));
+
+    for (const snap of snapshots) {
+      if (!isBackupSnapshot(snap)) continue;
+      summary.files += 1;
+
+      for (const item of snap.vocab) {
+        const idx = byId.has(item.id) ? byId.get(item.id) : byWord.get(wordKey(item.word));
+        if (idx === undefined) {
+          if (item.meaning) {
+            const w = { ...normalizeWord(item), srs: { ...normalizeWord(item).srs } };
+            vocab.unshift(w);
+            // indexes shifted: rebuild maps
+            byId.clear(); byWord.clear();
+            vocab.forEach((v, i) => { byId.set(v.id, i); byWord.set(wordKey(v.word), i); });
+            summary.wordsAdded += 1;
+          }
+          continue;
+        }
+        if (item.srs && isAhead(item.srs, vocab[idx].srs)) {
+          vocab[idx] = { ...vocab[idx], srs: { ...vocab[idx].srs, ...item.srs } };
+          summary.wordsUpdated += 1;
+        }
+      }
+
+      const sd = snap.stats || {};
+      stats.totalReviews = Math.max(stats.totalReviews || 0, sd.totalReviews || 0);
+      if ((sd.lastStudyDate || '') > (stats.lastStudyDate || '')) {
+        stats.lastStudyDate = sd.lastStudyDate;
+        stats.streakDays = sd.streakDays;
+      } else if (sd.lastStudyDate === stats.lastStudyDate) {
+        stats.streakDays = Math.max(stats.streakDays || 0, sd.streakDays || 0);
+      }
+      stats.daily = stats.daily || {};
+      for (const [date, d] of Object.entries(sd.daily || {})) {
+        const cur = { ...emptyDay(), ...(stats.daily[date] || {}) };
+        for (const [k, v] of Object.entries(d)) {
+          cur[k] = typeof v === 'number' ? Math.max(cur[k] || 0, v) : (cur[k] || v);
+        }
+        stats.daily[date] = cur;
+        summary.days.add(date);
+      }
+
+      for (const [id, a] of Object.entries(snap.activity || {})) {
+        const cur = activity[id] || {};
+        const merged = { ...cur };
+        for (const [k, v] of Object.entries(a)) {
+          if (typeof v !== 'number') continue;
+          merged[k] = k === 'firstShown' && cur[k] ? Math.min(cur[k], v) : Math.max(cur[k] || 0, v);
+        }
+        activity[id] = merged;
+      }
+
+      const seen = new Set(history.map((h) => `${h.ts}|${h.id}|${h.action}`));
+      for (const h of snap.history || []) {
+        if (!seen.has(`${h.ts}|${h.id}|${h.action}`)) history.push(h);
+      }
+
+      for (const [date, log] of Object.entries(snap.dayLogs || {})) {
+        const key = DAYLOG_PREFIX + date;
+        const cur = update[key] || all[key] || { date, events: [] };
+        const have = new Set(cur.events.map((e) => `${e.t}|${e.id}|${e.action}`));
+        const events = [...cur.events, ...(log.events || []).filter((e) => !have.has(`${e.t}|${e.id}|${e.action}`))];
+        events.sort((a, b) => a.t - b.t);
+        update[key] = { date, events };
+        summary.days.add(date);
+      }
+    }
+
+    history.sort((a, b) => a.ts - b.ts);
+    if (history.length > HISTORY_LIMIT) history = history.slice(-HISTORY_LIMIT);
+    Object.assign(update, {
+      [STORAGE_KEYS.VOCAB]: vocab,
+      [STORAGE_KEYS.STATS]: stats,
+      [STORAGE_KEYS.ACTIVITY]: activity,
+      [STORAGE_KEYS.HISTORY]: history
+    });
+    await chrome.storage.local.set(update);
+    return { files: summary.files, wordsUpdated: summary.wordsUpdated, wordsAdded: summary.wordsAdded, days: summary.days.size };
+  });
 }
