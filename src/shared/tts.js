@@ -3,6 +3,7 @@
  */
 
 let currentAudio = null;
+let speakToken = 0; // only the latest speakText() call is allowed to produce sound
 
 /**
  * Speak an English word or sentence.
@@ -23,6 +24,7 @@ export async function speakText(text, options = {}) {
   } = options;
 
   stopSpeaking();
+  const token = ++speakToken;
 
   if (provider === 'google') {
     try {
@@ -33,6 +35,7 @@ export async function speakText(text, options = {}) {
         throw new Error(`Google TTS HTTP ${response.status}`);
       }
       const blob = await response.blob();
+      if (token !== speakToken) return { ok: false, provider: 'superseded' };
       const objectUrl = URL.createObjectURL(blob);
       const audio = new Audio(objectUrl);
       audio.playbackRate = Math.min(2.0, Math.max(0.5, Number(rate) || 0.95));
@@ -50,6 +53,7 @@ export async function speakText(text, options = {}) {
       await audio.play();
       return { ok: true, provider: 'google' };
     } catch (err) {
+      if (token !== speakToken) return { ok: false, provider: 'superseded' };
       // Fallback to chrome.tts / speechSynthesis seamlessly
       console.warn('Google TTS unavailable, falling back to system TTS:', err);
     }

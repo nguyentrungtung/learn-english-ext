@@ -4,6 +4,7 @@
 
   const HOST_ID = 'fivew-english-repit-overlay-host';
   let currentAudio = null;
+  let speakToken = 0; // only the latest playPronunciation() call is allowed to produce sound
   let autoPopupTimerId = null;
 
   async function checkAndShowDueOverlay() {
@@ -70,25 +71,30 @@
   });
 
   function removeOverlay() {
-    if (currentAudio) {
-      currentAudio.pause();
-      currentAudio = null;
-    }
+    speakToken++;
+    stopPronunciation();
     const existing = document.getElementById(HOST_ID);
     if (existing) existing.remove();
   }
 
-  async function playPronunciation(text, accent = 'en-US', rate = 0.95) {
+  function stopPronunciation() {
     if (currentAudio) {
       currentAudio.pause();
       currentAudio = null;
     }
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+  }
+
+  async function playPronunciation(text, accent = 'en-US', rate = 0.95) {
+    stopPronunciation();
+    const token = ++speakToken;
     try {
       const res = await chrome.runtime.sendMessage({
         type: 'FETCH_TTS_AUDIO',
         text,
         accent
       });
+      if (token !== speakToken) return; // a newer request started meanwhile
       if (res?.ok && res.dataUrl) {
         const audio = new Audio(res.dataUrl);
         audio.playbackRate = Math.min(1.5, Math.max(0.6, Number(rate) || 0.95));
@@ -100,6 +106,7 @@
       // Fallback to Web Speech API
     }
 
+    if (token !== speakToken) return;
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
@@ -125,6 +132,40 @@
     if (box >= intervals.length) return 'Thuộc!';
     const days = intervals[box];
     return days < 1 ? `${Math.round(days * 24)}h` : `${days}d`;
+  }
+
+  function formatWhen(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const hm = d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+    const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+    if (ts >= startOfToday.getTime()) return `hôm nay ${hm}`;
+    if (ts >= startOfToday.getTime() - 86400000) return `hôm qua ${hm}`;
+    return `${d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })} ${hm}`;
+  }
+
+  /** One line telling the learner why this card is on screen now. */
+  function describeStudyReason(word) {
+    const srs = word.srs || {};
+    const answeredBefore = (srs.lastReview || 0) > 0;
+    const notDueYet = answeredBefore && !srs.mastered && (srs.nextReview || 0) > Date.now();
+    switch (word.studyReason) {
+      case 'forgot': return `🔁 Học lại: lần trước (${formatWhen(srs.lastReview)}) bạn bấm Quên`;
+      case 'due': return `📅 Đến hạn ôn: lần trước bạn nhớ (${formatWhen(srs.lastReview)})`;
+      case 'closed': return `↩️ Đã hiện ${formatWhen(word.lastShownAt)} nhưng bạn đóng thẻ, chưa trả lời`;
+      case 'new': return '🆕 Từ mới';
+      case 'practice': return `➕ Ôn thêm, chưa đến hạn (lịch ôn: ${formatWhen(srs.nextReview)})`;
+      default:
+        if (notDueYet) return `➕ Ôn thêm, chưa đến hạn (lịch ôn: ${formatWhen(srs.nextReview)})`;
+        return answeredBefore ? `📅 Ôn lại (lần trước ${formatWhen(srs.lastReview)})` : '🆕 Từ mới';
+    }
+  }
+
+  /** "Nhớ" label: real next interval when due, or "giữ lịch" when it is extra practice. */
+  function goodButtonLabel(word, nextLabel) {
+    const srs = word.srs || {};
+    const notDueYet = (srs.lastReview || 0) > 0 && (srs.nextReview || 0) > Date.now();
+    return notDueYet ? '✅ Nhớ (giữ lịch)' : `✅ Nhớ (+${nextLabel})`;
   }
 
   function resolveImageUrl(img) {
@@ -265,6 +306,7 @@
           font-weight: 800;
           color: #0f172a;
         }
+        .study-reason { font-size: 12px; color: #92400e; background: #fef3c7; border-radius: 6px; padding: 3px 8px; margin-top: 6px; display: inline-block; }
         .ipa-row {
           font-size: 12px;
           color: #64748b;
@@ -378,6 +420,8 @@
         .quiz-feedback { font-size: 12px; font-weight: 600; }
         .quiz-feedback.ok { color: #16a34a; }
         .quiz-feedback.err { color: #dc2626; }
+        .fivew-note { background: #fff7ed; border-left: 3px solid #f59e0b; padding: 4px 6px; border-radius: 4px; }
+        .again-toast { flex: 1; text-align: center; font-size: 13px; color: #92400e; background: #fef3c7; border-radius: 8px; padding: 10px; }
       </style>
       ${isCenter ? '<div class="backdrop" id="backdrop"></div>' : ''}
       <div class="card" role="dialog" aria-label="Nhắc học từ vựng 5W">
@@ -399,6 +443,7 @@
                 <span class="ipa">${escapeHtml(word.ipa || '')}</span>
                 · ${escapeHtml(word.partOfSpeech || '')} (${escapeHtml(word.level || '')})
               </div>
+              <div class="study-reason">${escapeHtml(describeStudyReason(word))}</div>
             </div>
             <div class="audio-btns">
               <button class="audio-btn" id="toggleQuizBtn" title="Luyện gõ từ">✍️</button>
@@ -429,17 +474,21 @@
             <div class="meaning">${escapeHtml(word.meaning)}</div>
 
             <div class="fivew">
-              ${word.fiveW?.what ? `<div class="fivew-item"><b>What:</b> ${escapeHtml(word.fiveW.what)}</div>` : ''}
-              ${word.fiveW?.when ? `<div class="fivew-item"><b>When:</b> ${escapeHtml(word.fiveW.when)}</div>` : ''}
-              ${word.fiveW?.where ? `<div class="fivew-item"><b>Where:</b> ${escapeHtml(word.fiveW.where)}</div>` : ''}
-              ${word.fiveW?.how ? `<div class="fivew-item"><b>How:</b> ${escapeHtml(word.fiveW.how)}</div>` : ''}
+              ${word.fiveW?.what ? `<div class="fivew-item"><b>Là gì:</b> ${escapeHtml(word.fiveW.what)}</div>` : ''}
+              ${word.fiveW?.when ? `<div class="fivew-item"><b>Khi nào dùng:</b> ${escapeHtml(word.fiveW.when)}</div>` : ''}
+              ${word.fiveW?.where ? `<div class="fivew-item"><b>Ở đâu:</b> ${escapeHtml(word.fiveW.where)}</div>` : ''}
+              ${word.fiveW?.how ? `<div class="fivew-item"><b>Cách dùng:</b> ${escapeHtml(word.fiveW.how)}</div>` : ''}
+              ${word.fiveW?.why ? `<div class="fivew-item fivew-note"><b>⚠️ Lưu ý:</b> ${escapeHtml(word.fiveW.why)}</div>` : ''}
             </div>
 
             ${example ? `
               <div class="example">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
                   <div class="example-en">💬 ${escapeHtml(example.en)}</div>
-                  <button class="audio-btn" id="translateExBtn" title="Dịch câu ví dụ">🌐 Dịch</button>
+                  <div style="display:flex; gap:4px; flex-shrink:0;">
+                    <button class="audio-btn" id="speakExBtn" title="Nghe cả câu ví dụ">🔊</button>
+                    <button class="audio-btn" id="translateExBtn" title="Dịch câu ví dụ">🌐 Dịch</button>
+                  </div>
                 </div>
                 <div class="example-vi" id="exampleViText">${escapeHtml(example.vi || '⏳ Đang dịch...')}</div>
               </div>
@@ -447,8 +496,8 @@
           </div>
 
           <div class="actions">
-            <button class="btn btn-again" id="againBtn">🔄 Quên (10p)</button>
-            <button class="btn btn-good" id="goodBtn">✅ Nhớ (+${nextLabel})</button>
+            <button class="btn btn-again" id="againBtn">🔄 Quên – hỏi lại sau 10p</button>
+            <button class="btn btn-good" id="goodBtn">${escapeHtml(goodButtonLabel(word, nextLabel))}</button>
             <button class="btn btn-master" id="masterBtn">🎓 Đã thuộc</button>
           </div>
         </div>
@@ -456,6 +505,21 @@
     `;
 
     (document.body || document.documentElement).appendChild(host);
+
+    // Statistics: how often each word appears, is typed, or is closed without an answer
+    const sendWordEvent = (event) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'WORD_EVENT', wordId: word.id, event }).catch(() => {});
+      } catch (_) {}
+    };
+    let answered = false;
+    let typedOk = false;
+    const dismiss = () => {
+      if (!answered) sendWordEvent('dismissed');
+      answered = true;
+      removeOverlay();
+    };
+    sendWordEvent('shown');
 
     const imgEl = shadow.getElementById('wordImg');
     if (imgEl) {
@@ -467,12 +531,12 @@
       });
     }
 
-    shadow.getElementById('closeBtn').addEventListener('click', removeOverlay);
+    shadow.getElementById('closeBtn').addEventListener('click', dismiss);
     const backdrop = shadow.getElementById('backdrop');
-    if (backdrop) backdrop.addEventListener('click', removeOverlay);
+    if (backdrop) backdrop.addEventListener('click', dismiss);
     const onEsc = (e) => {
       if (e.key === 'Escape') {
-        removeOverlay();
+        if (document.getElementById(HOST_ID) === host) dismiss();
         document.removeEventListener('keydown', onEsc);
       }
     };
@@ -503,17 +567,22 @@
       if (val === target || val.startsWith(target)) {
         quizFeedback.className = 'quiz-feedback ok';
         quizFeedback.textContent = `✅ Chính xác! "${word.word}"`;
+        if (!typedOk) sendWordEvent('typed_ok');
+        typedOk = true;
         revealAll();
         playPronunciation(word.word, settings.ttsAccent || 'en-US', settings.ttsRate);
       } else {
         quizFeedback.className = 'quiz-feedback err';
         quizFeedback.textContent = '❌ Chưa khớp, thử lại hoặc bấm 💡 gợi ý.';
+        sendWordEvent('typed_wrong');
       }
     };
 
     shadow.getElementById('quizCheckBtn').addEventListener('click', checkQuiz);
     quizInput.addEventListener('keydown', (e) => {
       e.stopPropagation();
+      // Vietnamese IME (Telex/VNI) fires an extra Enter while composing; ignore it and key-repeat
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         checkQuiz();
@@ -532,13 +601,36 @@
     shadow.getElementById('speakUkBtn').addEventListener('click', () => {
       playPronunciation(word.word, 'en-GB', settings.ttsRate);
     });
+    const speakExBtn = shadow.getElementById('speakExBtn');
+    if (speakExBtn && example?.en) {
+      speakExBtn.addEventListener('click', () => {
+        playPronunciation(example.en, settings.ttsAccent || 'en-US', settings.ttsRate);
+      });
+    }
 
     const handleReview = async (action) => {
-      await chrome.runtime.sendMessage({
-        type: 'APPLY_REPIT_REVIEW',
-        wordId: word.id,
-        action
-      });
+      answered = true;
+      try {
+        await chrome.runtime.sendMessage({
+          type: 'APPLY_REPIT_REVIEW',
+          wordId: word.id,
+          action
+        });
+      } catch (_) {
+        // Extension was reloaded/updated while this card was open: the old page script
+        // can no longer reach it. Close the card; the next one comes from the new version.
+        removeOverlay();
+        return;
+      }
+      if (action === 'again') {
+        // Make it visible that "Quên" did something: the word is queued to come back first
+        const actions = shadow.querySelector('.actions');
+        if (actions) {
+          actions.innerHTML = `<div class="again-toast">🔁 Đã ghi nhận. "<b>${escapeHtml(word.word)}</b>" sẽ được hỏi lại đầu tiên sau 10 phút.</div>`;
+        }
+        setTimeout(removeOverlay, 1800);
+        return;
+      }
       removeOverlay();
     };
 

@@ -4,6 +4,8 @@ import {
   saveVocabList,
   getSettings,
   getDueWords,
+  getNextStudyWords,
+  recordWordEvent,
   applyRepitReview
 } from '../shared/storage.js';
 
@@ -66,6 +68,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return;
     }
 
+    if (message?.type === 'WORD_EVENT') {
+      await recordWordEvent(message.wordId, message.event);
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (message?.type === 'FETCH_TTS_AUDIO') {
       try {
         const tl = message.accent === 'en-GB' ? 'en-GB' : 'en';
@@ -97,7 +105,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (translated && message.wordId) {
           const list = await getVocabList();
           const idx = list.findIndex((w) => w.id === message.wordId);
-          if (idx >= 0 && Array.isArray(list[idx].examples) && list[idx].examples[0]) {
+          const curVi = list[idx]?.examples?.[0]?.vi || '';
+          if (idx >= 0 && list[idx].examples?.[0] && (!curVi || curVi.startsWith('Ví dụ'))) {
             list[idx].examples[0].vi = translated;
             await saveVocabList(list);
           }
@@ -116,15 +125,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse({ ok: false, skipped: true });
         return;
       }
-      const list = await getVocabList();
-      const dueWords = getDueWords(list);
-      const pool = dueWords.length > 0 ? dueWords : list.filter((w) => !w.srs?.mastered);
-      if (pool.length === 0) {
+      // Due / forgotten words first, then new words within today's quota, then today's words again
+      const [word] = await getNextStudyWords(1);
+      if (!word) {
         sendResponse({ ok: false, skipped: true });
         return;
       }
-      // Pick randomly across due words so passive popups feel fresh
-      const word = pool[Math.floor(Math.random() * pool.length)];
       sendResponse({ ok: true, word, settings });
       return;
     }
@@ -228,18 +234,12 @@ async function triggerVocabularyReminder({ force = false } = {}) {
     return { ok: true, skipped: true, reason: 'disabled_or_quiet_hours' };
   }
 
-  const vocabList = await getVocabList();
-  const dueWords = getDueWords(vocabList);
-  const pool = dueWords.length > 0
-    ? dueWords
-    : vocabList.filter((w) => !w.srs?.mastered);
+  const count = Math.max(1, Math.min(5, Number(settings.wordsPerReminder) || 1));
+  const selected = await getNextStudyWords(count);
 
-  if (pool.length === 0) {
+  if (selected.length === 0) {
     return { ok: true, skipped: true, reason: 'no_active_words' };
   }
-
-  const count = Math.max(1, Math.min(5, Number(settings.wordsPerReminder) || 1));
-  const selected = pool.slice(0, count);
 
   const results = { ok: true, overlay: false, chrome: false, telegram: false, telegramError: null };
 
@@ -297,11 +297,11 @@ function formatTelegramWord(w) {
     ''
   ];
 
-  if (w.fiveW?.what) lines.push(`🔹 <b>What:</b> ${escapeHtml(w.fiveW.what)}`);
-  if (w.fiveW?.why) lines.push(`🔹 <b>Why:</b> ${escapeHtml(w.fiveW.why)}`);
-  if (w.fiveW?.when) lines.push(`🔹 <b>When:</b> ${escapeHtml(w.fiveW.when)}`);
-  if (w.fiveW?.where) lines.push(`🔹 <b>Where:</b> ${escapeHtml(w.fiveW.where)}`);
-  if (w.fiveW?.how) lines.push(`🔹 <b>How:</b> ${escapeHtml(w.fiveW.how)}`);
+  if (w.fiveW?.what) lines.push(`🔹 <b>Là gì:</b> ${escapeHtml(w.fiveW.what)}`);
+  if (w.fiveW?.why) lines.push(`🔹 <b>⚠️ Lưu ý:</b> ${escapeHtml(w.fiveW.why)}`);
+  if (w.fiveW?.when) lines.push(`🔹 <b>Khi nào dùng:</b> ${escapeHtml(w.fiveW.when)}`);
+  if (w.fiveW?.where) lines.push(`🔹 <b>Ở đâu:</b> ${escapeHtml(w.fiveW.where)}`);
+  if (w.fiveW?.how) lines.push(`🔹 <b>Cách dùng:</b> ${escapeHtml(w.fiveW.how)}`);
 
   if (ex) {
     lines.push('', `💬 <i>${escapeHtml(ex.en)}</i>`, `↳ ${escapeHtml(ex.vi)}`);

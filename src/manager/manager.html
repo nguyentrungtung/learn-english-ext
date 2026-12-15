@@ -19,6 +19,7 @@
 
       <nav class="nav">
         <button class="nav-item active" data-tab="vocab">📚 Kho từ vựng</button>
+        <button class="nav-item" data-tab="stats">📊 Thống kê &amp; Lịch sử</button>
         <button class="nav-item" data-tab="json">📦 Import / Export JSON</button>
         <button class="nav-item" data-tab="settings">⚙️ Cài đặt Repit &amp; Nhắc nhở</button>
       </nav>
@@ -51,6 +52,46 @@
         </div>
 
         <div id="vocabGrid" class="vocab-grid"></div>
+      </section>
+
+      <!-- TAB: STATS & HISTORY -->
+      <section id="tab-stats" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h1>Thống kê &amp; Lịch sử học</h1>
+            <p class="subtitle">Bạn đã học những từ nào, ôn mỗi từ bao nhiêu lần, quên bao nhiêu lần.</p>
+          </div>
+        </div>
+
+        <div id="statsKpis" class="stats-kpis"></div>
+
+        <div class="box" style="margin-top:16px;">
+          <h3 style="margin:0;">Số lần thẻ từ hiện ra 14 ngày gần nhất</h3>
+          <p class="muted" style="margin:4px 0 0;">Di chuột lên cột để xem chi tiết ngày đó. Bảng chi tiết ở bên dưới.</p>
+          <div id="statsDaily" class="daily-chart"></div>
+        </div>
+
+        <div class="box" style="margin-top:16px;">
+          <div class="stats-table-head">
+            <h3 style="margin:0;">Các từ đã gặp &amp; số lần</h3>
+            <div class="toolbar" style="margin:0;">
+              <input id="statsSearch" type="search" placeholder="Tìm từ..." />
+              <select id="statsSort">
+                <option value="recent">Gặp gần đây nhất</option>
+                <option value="shown">Hiện ra nhiều nhất</option>
+                <option value="reviews">Ôn nhiều lần nhất</option>
+                <option value="again">Quên nhiều nhất</option>
+                <option value="next">Sắp đến hạn ôn</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="stats-table" id="statsWordsTable"></table></div>
+        </div>
+
+        <div class="box" style="margin-top:16px;">
+          <h3 style="margin:0;">Nhật ký ôn tập gần đây</h3>
+          <div id="statsHistory" class="history-list"></div>
+        </div>
       </section>
 
       <!-- TAB 2: IMPORT / EXPORT JSON -->
@@ -165,6 +206,12 @@
             <div class="form-group">
               <label for="wordsPerReminder">Số từ mỗi lần nhắc (1 - 5):</label>
               <input type="number" id="wordsPerReminder" min="1" max="5" />
+            </div>
+
+            <div class="form-group">
+              <label for="newWordsPerDay">Số từ MỚI tối đa mỗi ngày (5 - 100):</label>
+              <input type="number" id="newWordsPerDay" min="5" max="100" />
+              <small class="muted">Thẻ nhắc luôn ưu tiên từ đến hạn ôn và từ vừa bấm Quên. Khi đã đủ số từ mới trong ngày, thẻ sẽ nhắc lại các từ bạn đang học thay vì đưa thêm từ mới.</small>
             </div>
 
             <label class="checkbox-row">

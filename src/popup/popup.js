@@ -3,6 +3,8 @@ import {
   getSettings,
   getStats,
   getDueWords,
+  getNextStudyWords,
+  recordWordEvent,
   applyRepitReview,
   deleteWord,
   DEFAULT_SETTINGS
@@ -48,10 +50,12 @@ async function loadAndRender() {
   chrome.runtime.sendMessage({ type: 'UPDATE_BADGE' }).catch(() => {});
 
   if (duePool.length > 0) {
-    // Pick a random due word on each popup open so it doesn't stick on the first word
-    const randomWord = duePool[Math.floor(Math.random() * duePool.length)];
-    showWordInHistory(randomWord, { isExtraPractice: false });
-    return;
+    // Forgotten / due words first, then a new word
+    const [nextWord] = await getNextStudyWords(1);
+    if (nextWord) {
+      showWordInHistory(nextWord, { isExtraPractice: false });
+      return;
+    }
   }
 
   const activeWords = vocabList.filter((w) => !w.srs?.mastered);
@@ -63,6 +67,7 @@ function showWordInHistory(word, { isExtraPractice = false, push = true } = {}) 
     wordHistory = wordHistory.slice(0, historyIdx + 1);
     wordHistory.push(word);
     historyIdx = wordHistory.length - 1;
+    recordWordEvent(word.id, 'shown').catch(() => {});
   }
   currentWord = word;
   renderWordCard(word, { isExtraPractice });
@@ -73,6 +78,40 @@ function showWordInHistory(word, { isExtraPractice = false, push = true } = {}) 
       rate: cachedSettings.ttsRate
     });
   }
+}
+
+function formatWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const hm = d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+  if (ts >= startOfToday.getTime()) return `hôm nay ${hm}`;
+  if (ts >= startOfToday.getTime() - 86400000) return `hôm qua ${hm}`;
+  return `${d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })} ${hm}`;
+}
+
+/** One line telling the learner why this card is on screen now. */
+function describeStudyReason(word) {
+  const srs = word.srs || {};
+  const answeredBefore = (srs.lastReview || 0) > 0;
+  const notDueYet = answeredBefore && !srs.mastered && (srs.nextReview || 0) > Date.now();
+  switch (word.studyReason) {
+    case 'forgot': return `🔁 Học lại: lần trước (${formatWhen(srs.lastReview)}) bạn bấm Quên`;
+    case 'due': return `📅 Đến hạn ôn: lần trước bạn nhớ (${formatWhen(srs.lastReview)})`;
+    case 'closed': return `↩️ Đã hiện ${formatWhen(word.lastShownAt)} nhưng bạn đóng thẻ, chưa trả lời`;
+    case 'new': return '🆕 Từ mới';
+    case 'practice': return `➕ Ôn thêm, chưa đến hạn (lịch ôn: ${formatWhen(srs.nextReview)})`;
+    default:
+      if (notDueYet) return `➕ Ôn thêm, chưa đến hạn (lịch ôn: ${formatWhen(srs.nextReview)})`;
+      return answeredBefore ? `📅 Ôn lại (lần trước ${formatWhen(srs.lastReview)})` : '🆕 Từ mới';
+  }
+}
+
+/** "Nhớ" label: real next interval when due, or "giữ lịch" when it is extra practice. */
+function goodButtonLabel(word, nextLabel) {
+  const srs = word.srs || {};
+  const notDueYet = (srs.lastReview || 0) > 0 && (srs.nextReview || 0) > Date.now();
+  return notDueYet ? '✅ Nhớ (giữ lịch)' : `✅ Nhớ (+${nextLabel})`;
 }
 
 function getNextIntervalLabel(word, settings) {
@@ -135,6 +174,7 @@ function renderWordCard(word, { isExtraPractice }) {
               <span class="ipa">${escapeHtml(word.ipa || '')}</span>
               <span>(${escapeHtml(word.partOfSpeech)})</span>
             </div>
+            <div class="study-reason">${escapeHtml(describeStudyReason(word))}</div>
           </div>
           <div class="audio-controls">
             <button id="toggleQuizBtn" class="audio-btn" title="Luyện gõ từ">✍️</button>
@@ -165,11 +205,11 @@ function renderWordCard(word, { isExtraPractice }) {
           <div class="meaning-box">${escapeHtml(word.meaning)}</div>
 
           <div class="fivew-grid">
-            ${word.fiveW?.what ? `<div class="fivew-item"><span class="fivew-label">What:</span>${escapeHtml(word.fiveW.what)}</div>` : ''}
-            ${word.fiveW?.why ? `<div class="fivew-item"><span class="fivew-label">Why:</span>${escapeHtml(word.fiveW.why)}</div>` : ''}
-            ${word.fiveW?.when ? `<div class="fivew-item"><span class="fivew-label">When:</span>${escapeHtml(word.fiveW.when)}</div>` : ''}
-            ${word.fiveW?.where ? `<div class="fivew-item"><span class="fivew-label">Where:</span>${escapeHtml(word.fiveW.where)}</div>` : ''}
-            ${word.fiveW?.how ? `<div class="fivew-item"><span class="fivew-label">How:</span>${escapeHtml(word.fiveW.how)}</div>` : ''}
+            ${word.fiveW?.what ? `<div class="fivew-item"><span class="fivew-label">Là gì:</span>${escapeHtml(word.fiveW.what)}</div>` : ''}
+            ${word.fiveW?.why ? `<div class="fivew-item"><span class="fivew-label">⚠️ Lưu ý:</span>${escapeHtml(word.fiveW.why)}</div>` : ''}
+            ${word.fiveW?.when ? `<div class="fivew-item"><span class="fivew-label">Khi nào dùng:</span>${escapeHtml(word.fiveW.when)}</div>` : ''}
+            ${word.fiveW?.where ? `<div class="fivew-item"><span class="fivew-label">Ở đâu:</span>${escapeHtml(word.fiveW.where)}</div>` : ''}
+            ${word.fiveW?.how ? `<div class="fivew-item"><span class="fivew-label">Cách dùng:</span>${escapeHtml(word.fiveW.how)}</div>` : ''}
           </div>
 
           ${example ? `
@@ -187,8 +227,8 @@ function renderWordCard(word, { isExtraPractice }) {
         </div>
 
         <div class="repit-actions">
-          <button id="againBtn" class="btn btn-again">🔄 Quên (10p)</button>
-          <button id="goodBtn" class="btn btn-good">✅ Nhớ (+${nextLabel})</button>
+          <button id="againBtn" class="btn btn-again">🔄 Quên – hỏi lại sau 10p</button>
+          <button id="goodBtn" class="btn btn-good">${escapeHtml(goodButtonLabel(word, nextLabel))}</button>
           <button id="masterBtn" class="btn btn-master">🎓 Đã thuộc</button>
         </div>
 
@@ -245,6 +285,8 @@ function renderWordCard(word, { isExtraPractice }) {
     if (val === target || val.startsWith(target)) {
       quizFeedback.className = 'quiz-feedback ok';
       quizFeedback.textContent = `✅ Chính xác! "${word.word}"`;
+      if (!quizInput.dataset.recorded) recordWordEvent(word.id, 'typed_ok').catch(() => {});
+      quizInput.dataset.recorded = '1';
       revealAll();
       speakText(word.word, {
         provider: cachedSettings.ttsProvider,
@@ -254,11 +296,14 @@ function renderWordCard(word, { isExtraPractice }) {
     } else {
       quizFeedback.className = 'quiz-feedback err';
       quizFeedback.textContent = '❌ Chưa khớp, thử lại hoặc bấm 💡 gợi ý.';
+      recordWordEvent(word.id, 'typed_wrong').catch(() => {});
     }
   };
 
   document.getElementById('quizCheckBtn').addEventListener('click', checkQuiz);
   quizInput.addEventListener('keydown', (e) => {
+    // Vietnamese IME (Telex/VNI) fires an extra Enter while composing; ignore it and key-repeat
+    if (e.isComposing || e.keyCode === 229 || e.repeat) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       checkQuiz();
@@ -336,10 +381,8 @@ function renderWordCard(word, { isExtraPractice }) {
       showWordInHistory(wordHistory[historyIdx], { push: false });
       return;
     }
-    const pool = duePool.length > 0 ? duePool : (await getVocabList()).filter((w) => !w.srs?.mastered);
-    if (pool.length === 0) return;
-    const candidates = pool.length > 1 ? pool.filter((w) => w.id !== word.id) : pool;
-    const nextWord = candidates[Math.floor(Math.random() * candidates.length)];
+    const [nextWord] = await getNextStudyWords(1, { excludeIds: [word.id] });
+    if (!nextWord) return;
     showWordInHistory(nextWord, { push: true });
   });
 

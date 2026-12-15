@@ -4,6 +4,9 @@ import {
   getSettings,
   saveSettings,
   getStats,
+  getHistory,
+  getWordActivity,
+  localDateKey,
   getDueWords,
   upsertWord,
   deleteWord,
@@ -54,10 +57,160 @@ const repitIntervalsEl = document.getElementById('repitIntervals');
 let vocabCache = [];
 let settingsCache = null;
 let renderLimit = 60;
+let statsCache = null;
+
+const ACTION_LABELS = {
+  again: '🔄 Quên',
+  good: '✅ Nhớ',
+  mastered: '🎓 Đã thuộc',
+  unmaster: '↩️ Học lại',
+  typed_ok: '⌨️ Gõ đúng',
+  typed_wrong: '⌨️ Gõ sai'
+};
+
+let activityCache = {};
+
+function formatDateTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return d.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function formatNextReview(w, now) {
+  if (w.srs?.mastered) return '🎓 Đã thuộc';
+  if (!(w.srs?.lastReview > 0)) return 'Chưa trả lời';
+  const next = w.srs?.nextReview || 0;
+  if (next <= now) return '⏰ Ôn ngay';
+  const mins = Math.round((next - now) / 60000);
+  if (mins < 60) return `sau ${mins} phút`;
+  const hours = Math.round(mins / 60);
+  if (hours < 48) return `sau ${hours} giờ`;
+  return `sau ${Math.round(hours / 24)} ngày`;
+}
+
+function dayLabel(key) {
+  return `${key.slice(8)}/${key.slice(5, 7)}`;
+}
+
+async function renderStatsTab() {
+  const [history, stats, activity] = await Promise.all([getHistory(), getStats(), getWordActivity()]);
+  statsCache = stats;
+  activityCache = activity;
+  const now = Date.now();
+  const daily = stats.daily || {};
+  const act = (w) => activity[w.id] || {};
+  const seen = vocabCache.filter((w) => (act(w).shown || 0) > 0 || (w.srs?.reviewCount || 0) > 0);
+  const answered = vocabCache.filter((w) => (w.srs?.reviewCount || 0) > 0);
+  const mastered = vocabCache.filter((w) => w.srs?.mastered).length;
+  const relearnDue = answered.filter((w) => !w.srs?.mastered && (w.srs?.nextReview || 0) <= now).length;
+  const totalShown = Object.values(activity).reduce((sum, a) => sum + (a.shown || 0), 0);
+  const totalTyped = Object.values(activity).reduce((sum, a) => sum + (a.typedOk || 0), 0);
+  const activeDays = Object.values(daily).filter((d) => (d.shown || 0) + (d.reviews || 0) > 0).length;
+  const today = daily[localDateKey(now)] || {};
+  const newLimit = settingsCache?.newWordsPerDay || 20;
+
+  const kpi = (label, value, hint = '') => `
+    <div class="kpi"><div class="kpi-value">${value}</div><div class="kpi-label">${label}</div>${hint ? `<div class="kpi-hint">${hint}</div>` : ''}</div>`;
+  document.getElementById('statsKpis').innerHTML = [
+    kpi('Hôm nay: thẻ đã hiện', today.shown || 0, `từ mới ${today.newShown || 0}/${newLimit} · gõ đúng ${today.typedOk || 0} · ôn ${today.reviews || 0}`),
+    kpi('Từ đã gặp', seen.length, `trên ${vocabCache.length} từ`),
+    kpi('Từ đã trả lời (học)', answered.length, `${mastered} từ đã thuộc`),
+    kpi('Cần ôn lại ngay', relearnDue, 'từ đã học đến hạn'),
+    kpi('Tổng lần thẻ hiện', totalShown, `gõ đúng ${totalTyped} lần · ôn ${stats.totalReviews || 0} lần`),
+    kpi('Ngày đã học', activeDays, `🔥 chuỗi ${stats.streakDays || 0} ngày liên tiếp`)
+  ].join('');
+
+  // Chart: one series, number of cards shown per day over the last 14 days
+  const days = [];
+  for (let i = 13; i >= 0; i--) {
+    const key = localDateKey(now - i * 86400000);
+    days.push({ key, ...(daily[key] || {}) });
+  }
+  const max = Math.max(1, ...days.map((d) => d.shown || 0));
+  const dayTip = (d) => `${dayLabel(d.key)}: hiện ${d.shown || 0} thẻ, ${d.newShown || 0} từ mới, gõ đúng ${d.typedOk || 0}, gõ sai ${d.typedWrong || 0}, nhớ ${d.good || 0}, quên ${d.again || 0}, đóng bỏ qua ${d.dismissed || 0}`;
+  const chartHtml = days.some((d) => (d.shown || 0) > 0) ? `
+    <div class="bars">
+      ${days.map((d) => `<div class="bar-col" title="${escapeHtml(dayTip(d))}">
+          <div class="bar-val">${d.shown || ''}</div>
+          <div class="bar-track"><div class="bar" style="height:${((d.shown || 0) / max) * 100}%"></div></div>
+          <div class="bar-label">${dayLabel(d.key)}</div>
+        </div>`).join('')}
+    </div>` : '<p class="muted">Chưa có dữ liệu. Số lần thẻ hiện ra được ghi lại từ bây giờ.</p>';
+
+  // Table: every day with activity, newest first
+  const dayKeys = Object.keys(daily).filter((k) => {
+    const d = daily[k];
+    return (d.shown || 0) + (d.reviews || 0) + (d.typedOk || 0) > 0;
+  }).sort().reverse();
+  const tableHtml = dayKeys.length ? `
+    <div class="table-wrap"><table class="stats-table">
+      <thead><tr><th>Ngày</th><th class="num">Thẻ hiện</th><th class="num">Từ mới</th><th class="num">Gõ đúng</th><th class="num">Gõ sai</th><th class="num">Nhớ</th><th class="num">Quên</th><th class="num">Đã thuộc</th><th class="num">Đóng bỏ qua</th></tr></thead>
+      <tbody>${dayKeys.map((k) => {
+        const d = daily[k];
+        return `<tr><td>${k}</td><td class="num">${d.shown || 0}</td><td class="num">${d.newShown || 0}</td><td class="num">${d.typedOk || 0}</td><td class="num">${d.typedWrong || 0}</td><td class="num">${d.good || 0}</td><td class="num">${d.again || 0}</td><td class="num">${d.mastered || 0}</td><td class="num">${d.dismissed || 0}</td></tr>`;
+      }).join('')}</tbody>
+    </table></div>` : '';
+  document.getElementById('statsDaily').innerHTML = chartHtml + (tableHtml ? `<h4 style="margin:16px 0 0;">Chi tiết từng ngày học</h4>${tableHtml}` : '');
+
+  renderStatsWords(now);
+
+  const recent = history.slice(-100).reverse();
+  document.getElementById('statsHistory').innerHTML = recent.length
+    ? recent.map((h) => `<div class="history-row">
+        <span class="history-time">${formatDateTime(h.ts)}</span>
+        <strong>${escapeHtml(h.word)}</strong>
+        <span class="history-action action-${escapeHtml(h.action)}">${ACTION_LABELS[h.action] || escapeHtml(h.action)}</span>
+      </div>`).join('')
+    : '<p class="muted">Chưa có lượt ôn nào được ghi lại.</p>';
+}
+
+function renderStatsWords(now = Date.now()) {
+  const q = (document.getElementById('statsSearch')?.value || '').trim().toLowerCase();
+  const sort = document.getElementById('statsSort')?.value || 'recent';
+  const act = (w) => activityCache[w.id] || {};
+  const lastSeen = (w) => Math.max(act(w).lastShown || 0, w.srs?.lastReview || 0);
+  let rows = vocabCache.filter((w) => (act(w).shown || 0) > 0 || (w.srs?.reviewCount || 0) > 0);
+  if (q) rows = rows.filter((w) => w.word.toLowerCase().includes(q) || (w.meaning || '').toLowerCase().includes(q));
+  const by = {
+    recent: (a, b) => lastSeen(b) - lastSeen(a),
+    shown: (a, b) => (act(b).shown || 0) - (act(a).shown || 0),
+    reviews: (a, b) => (b.srs.reviewCount || 0) - (a.srs.reviewCount || 0),
+    again: (a, b) => (b.srs.againCount || 0) - (a.srs.againCount || 0),
+    next: (a, b) => (a.srs.nextReview || 0) - (b.srs.nextReview || 0)
+  };
+  rows.sort(by[sort] || by.recent);
+  const table = document.getElementById('statsWordsTable');
+  if (!rows.length) {
+    table.innerHTML = '<tbody><tr><td class="muted">Chưa có từ nào hiện ra. Số liệu sẽ có sau khi thẻ nhắc đầu tiên xuất hiện.</td></tr></tbody>';
+    return;
+  }
+  table.innerHTML = `
+    <thead><tr><th>Từ</th><th>Nghĩa</th><th class="num">Hiện ra</th><th class="num">Gõ đúng</th><th class="num">Gõ sai</th><th class="num">Nhớ</th><th class="num">Quên</th><th class="num">Đóng</th><th>Cấp độ</th><th>Gặp lần đầu</th><th>Gần nhất</th><th>Lần ôn tới</th></tr></thead>
+    <tbody>${rows.slice(0, 300).map((w) => `
+      <tr>
+        <td><strong>${escapeHtml(w.word)}</strong></td>
+        <td class="meaning-cell">${escapeHtml(w.meaning)}</td>
+        <td class="num">${act(w).shown || 0}</td>
+        <td class="num">${act(w).typedOk || 0}</td>
+        <td class="num">${act(w).typedWrong || 0}</td>
+        <td class="num">${w.srs.goodCount || 0}</td>
+        <td class="num">${w.srs.againCount || 0}</td>
+        <td class="num">${act(w).dismissed || 0}</td>
+        <td>${w.srs.mastered ? '🎓' : (w.srs.lastReview > 0 ? `Box ${(w.srs.box || 0) + 1}` : 'Mới')}</td>
+        <td>${formatDateTime(act(w).firstShown || w.srs.firstReview)}</td>
+        <td>${formatDateTime(lastSeen(w))}</td>
+        <td>${formatNextReview(w, now)}</td>
+      </tr>`).join('')}</tbody>
+    ${rows.length > 300 ? `<caption class="muted">Hiển thị 300 / ${rows.length} từ</caption>` : ''}`;
+}
+
+document.getElementById('statsSearch')?.addEventListener('input', () => renderStatsWords());
+document.getElementById('statsSort')?.addEventListener('change', () => renderStatsWords());
 
 function switchTab(tabName) {
   navItems.forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tabName));
   tabPanels.forEach((panel) => panel.classList.toggle('active', panel.id === `tab-${tabName}`));
+  if (tabName === 'stats') renderStatsTab();
 }
 
 navItems.forEach((btn) => {
@@ -83,6 +236,8 @@ async function refreshAll() {
   settingsCache = settings;
 
   renderSidebarStats(list, stats);
+  statsCache = stats;
+  if (document.getElementById('tab-stats')?.classList.contains('active')) renderStatsTab();
   populateTopicFilter(list);
   renderVocabGrid();
   populateSettingsForm(settings);
@@ -176,9 +331,11 @@ function renderVocabGrid() {
         <div class="word-meaning">${escapeHtml(w.meaning)}</div>
 
         <div class="word-5w-mini">
-          ${w.fiveW?.when ? `<div><strong>When:</strong> ${escapeHtml(w.fiveW.when)}</div>` : ''}
-          ${w.fiveW?.where ? `<div><strong>Where:</strong> ${escapeHtml(w.fiveW.where)}</div>` : ''}
-          ${w.fiveW?.how ? `<div><strong>How:</strong> ${escapeHtml(w.fiveW.how)}</div>` : ''}
+          ${w.fiveW?.when ? `<div><strong>Khi nào dùng:</strong> ${escapeHtml(w.fiveW.when)}</div>` : ''}
+          ${w.fiveW?.where ? `<div><strong>Ở đâu:</strong> ${escapeHtml(w.fiveW.where)}</div>` : ''}
+          ${w.fiveW?.how ? `<div><strong>Cách dùng:</strong> ${escapeHtml(w.fiveW.how)}</div>` : ''}
+          ${w.fiveW?.why ? `<div><strong>⚠️ Lưu ý:</strong> ${escapeHtml(w.fiveW.why)}</div>` : ''}
+          ${w.srs?.reviewCount ? `<div class="muted">🔁 Đã ôn ${w.srs.reviewCount} lần · quên ${w.srs.againCount || 0} lần</div>` : ''}
         </div>
 
         <div class="word-card-actions">
@@ -390,6 +547,7 @@ function populateSettingsForm(s) {
   document.getElementById('intervalMinutes').value = s.intervalMinutes || 120;
   document.getElementById('dailyTimes').value = (s.dailyTimes || ['08:00', '12:30', '20:00']).join(', ');
   document.getElementById('wordsPerReminder').value = s.wordsPerReminder || 1;
+  document.getElementById('newWordsPerDay').value = s.newWordsPerDay || 20;
   document.getElementById('quietHoursEnabled').checked = Boolean(s.quietHoursEnabled);
   document.getElementById('quietStart').value = s.quietStart || '23:00';
   document.getElementById('quietEnd').value = s.quietEnd || '07:00';
@@ -432,6 +590,7 @@ saveSettingsBtn.addEventListener('click', async () => {
     intervalMinutes: Math.max(1, Number(document.getElementById('intervalMinutes').value) || 120),
     dailyTimes: parsedTimes.length ? parsedTimes : ['08:00', '12:30', '20:00'],
     wordsPerReminder: Math.max(1, Math.min(5, Number(document.getElementById('wordsPerReminder').value) || 1)),
+    newWordsPerDay: Math.max(5, Math.min(100, Number(document.getElementById('newWordsPerDay').value) || 20)),
     quietHoursEnabled: document.getElementById('quietHoursEnabled').checked,
     quietStart: document.getElementById('quietStart').value || '23:00',
     quietEnd: document.getElementById('quietEnd').value || '07:00',
@@ -490,3 +649,16 @@ function handleHash() {
   await refreshAll();
   handleHash();
 })();
+
+// Keep the stats tab live while cards are shown/answered in other tabs
+let statsRefreshTimer = null;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (!changes.word_activity && !changes.learning_stats && !changes.learning_history) return;
+  if (!document.getElementById('tab-stats')?.classList.contains('active')) return;
+  clearTimeout(statsRefreshTimer);
+  statsRefreshTimer = setTimeout(async () => {
+    vocabCache = await getVocabList();
+    renderStatsTab();
+  }, 800);
+});
