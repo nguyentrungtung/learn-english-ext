@@ -52,7 +52,7 @@ const STORAGE_KEYS = {
   ACTIVITY: 'word_activity'
 };
 
-const CURRENT_DATA_VERSION = 11;
+const CURRENT_DATA_VERSION = 12;
 const HISTORY_LIMIT = 3000;
 export const AGAIN_DELAY_MINUTES = 10;
 

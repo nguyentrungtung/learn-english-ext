@@ -13,6 +13,8 @@
   ],
   "host_permissions": [
     "https://translate.google.com/*",
+    "https://translate.google.co.uk/*",
+    "https://dict.youdao.com/*",
     "https://translate.googleapis.com/*",
     "https://api.telegram.org/*",
     "<all_urls>"

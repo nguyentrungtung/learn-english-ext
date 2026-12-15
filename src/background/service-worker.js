@@ -8,6 +8,7 @@ import {
   recordWordEvent,
   applyRepitReview
 } from '../shared/storage.js';
+import { fetchPronunciationAudio } from '../shared/tts.js';
 
 const ALARM_PREFIX = 'vocab_reminder_';
 const BADGE_ALARM = 'vocab_badge_refresh';
@@ -76,11 +77,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     if (message?.type === 'FETCH_TTS_AUDIO') {
       try {
-        const tl = message.accent === 'en-GB' ? 'en-GB' : 'en';
-        const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(message.text || '')}&tl=${tl}&client=tw-ob`;
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const buf = await resp.arrayBuffer();
+        const { blob } = await fetchPronunciationAudio(message.text, message.accent);
+        const buf = await blob.arrayBuffer();
         const bytes = new Uint8Array(buf);
         let binary = '';
         for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);

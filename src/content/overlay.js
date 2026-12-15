@@ -111,6 +111,10 @@
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = accent;
+      const norm = (l) => String(l || '').replace('_', '-').toLowerCase();
+      const matches = window.speechSynthesis.getVoices().filter((v) => norm(v.lang) === norm(accent));
+      const voice = matches.find((v) => /google/i.test(v.name)) || matches[0];
+      if (voice) utter.voice = voice;
       utter.rate = Number(rate) || 0.95;
       window.speechSynthesis.speak(utter);
     }
